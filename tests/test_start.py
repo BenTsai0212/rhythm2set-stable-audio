@@ -146,6 +146,10 @@ def test_starts_the_engine_and_the_screen_and_stops_both(
         "rhythm2set",
         "--driving-move",
         "hats-16ths",
+        "--play-pad",
+        "15",
+        "--reset-pad",
+        "16",
         "--live-track",
         "Clips",
     ]
@@ -244,3 +248,22 @@ def test_defaults_hold_no_personal_paths() -> None:
     args = start.parser({}).parse_args([])
     assert (args.sets, args.data, args.takes) == (Path("sets"), Path("mpc-iml-data"), None)
     assert args.live_track is None and args.live_set is None
+
+
+def test_the_pads_are_passed_on_and_checked(tmp_path: Path) -> None:
+    children: list[FakeChild] = []
+
+    def spawn(command: list[str]) -> FakeChild:
+        children.append(FakeChild(command, 0))
+        return children[-1]
+
+    args = ["--data", str(tmp_path / "d"), "--sets", str(tmp_path / "s")]
+    args += ["--play-pad", "16", "--reset-pad", "0"]
+    assert start.main(args, environ={}, spawn=spawn, ports=[], out=io.StringIO()) == 0
+    screen = children[1].argv
+    assert screen[screen.index("--play-pad") + 1] == "16"
+    assert screen[screen.index("--reset-pad") + 1] == "0"
+    for bad in (["--play-pad", "3"], ["--reset-pad", "x"], ["--play-pad", "16"]):
+        with pytest.raises(SystemExit):
+            start.main(bad, environ={}, spawn=spawn, ports=[], out=io.StringIO())
+    assert len(children) == 2

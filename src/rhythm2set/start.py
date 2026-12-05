@@ -8,7 +8,8 @@
    and the move that leads to DRIVING (``--driving-move``, default ``hats-16ths``, #23);
 4. starts the engine with the ``play-set`` preset, the clock and a takes folder;
 5. starts ``rhythm2set.screen`` with the sets folder and the Live track, which asks the
-   engine for the set ``rhythm2set`` once the engine answers.
+   engine for the set ``rhythm2set`` once the engine answers; ``--play-pad`` and
+   ``--reset-pad`` (the MPC pads that press Play and Reset, 15 and 16) are passed on (#28).
 
 Ctrl-C stops both; when one stops by itself, the other is stopped too. Nothing here
 names a personal path: the Live set and the track come from options or from the
@@ -35,6 +36,7 @@ from rhythm2set.live import (
     driving_move,
     install_set_file,
 )
+from rhythm2set.screen.pads import DEFAULT_PLAY_PAD, DEFAULT_RESET_PAD, pad_option
 
 SET_NAME = "rhythm2set"
 PORTS: tuple[tuple[int, int, str], ...] = (
@@ -90,6 +92,7 @@ def commands(args: argparse.Namespace) -> tuple[list[str], list[str]]:
     screen = [sys.executable, "-m", "rhythm2set.screen", "--sets", str(args.sets)]
     screen += ["--data", str(args.data), "--engine-set", SET_NAME]
     screen += ["--driving-move", args.driving_move]
+    screen += ["--play-pad", str(args.play_pad), "--reset-pad", str(args.reset_pad)]
     if args.live_track:
         screen += ["--live-track", args.live_track]
     if args.no_browser:
@@ -134,6 +137,20 @@ def parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
         help=f"the move that leads to DRIVING (default {DEFAULT_DRIVING_MOVE}, or "
         f"{MOVE_VARIABLE}; one of {', '.join(DRIVING_MOVES)})",
     )
+    p.add_argument(
+        "--play-pad",
+        type=pad_option,
+        default=DEFAULT_PLAY_PAD,
+        metavar="PAD",
+        help=f"the pad that presses Play (default {DEFAULT_PLAY_PAD}; 15, 16 or 0 for none)",
+    )
+    p.add_argument(
+        "--reset-pad",
+        type=pad_option,
+        default=DEFAULT_RESET_PAD,
+        metavar="PAD",
+        help=f"the pad that presses Reset (default {DEFAULT_RESET_PAD}; 15, 16 or 0 for none)",
+    )
     p.add_argument("--no-browser", action="store_true", help="do not open the page")
     return p
 
@@ -160,7 +177,10 @@ def main(
     tick: float = 0.5,
 ) -> int:
     out = out or sys.stdout
-    args = parser(environ).parse_args(argv)
+    p = parser(environ)
+    args = p.parse_args(argv)
+    if args.play_pad != 0 and args.play_pad == args.reset_pad:
+        p.error(f"pad {args.play_pad} cannot be both --play-pad and --reset-pad")
     args.sets = args.sets.resolve()
     try:
         driving_move(args.driving_move)

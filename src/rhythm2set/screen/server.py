@@ -31,22 +31,37 @@ on (``playing``), read from the toolkit's view of the engine (#14).
 
 With ``choose``, the screen asks the engine for that set once the engine knows it, as
 the Live page's set buttons do.
+
+With a Live track, pads 15 and 16 of the MPC press Play and Reset (#28, `pads`): the
+engine's ``pad-hits`` replies are watched here, on the server, so the page may be in the
+background or closed. What a pad did is printed (``pad 15: Live plays home verse``) and
+given in the state as ``pad`` (``n`` goes up with each press, ``text``, ``error``);
+``pads`` names the pad of each button (``null`` for none).
 """
 
 import hmac
 import json
+import queue
 import re
+import sys
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from http.server import BaseHTTPRequestHandler
 from importlib import resources
-from typing import Any
+from typing import Any, TextIO
 from urllib.parse import parse_qs, urlsplit
 
 from mpc_iml.screen import server as toolkit
 from mpc_iml.screen.server import TOKEN_HEADER, Screen
 
 from rhythm2set.generate import CLIP_IDS
+from rhythm2set.screen.pads import (
+    DEFAULT_PLAY_PAD,
+    DEFAULT_RESET_PAD,
+    PAD_HITS,
+    PadButtons,
+)
 from rhythm2set.screen.workshop import Refused, Workshop, page_tempo
 
 # The band block of the toolkit's page, replaced as a whole.
@@ -123,6 +138,9 @@ class SetScreen(Screen):
         *args: Any,
         choose: str | None = None,
         choose_every: float = 0.5,
+        play_pad: int = DEFAULT_PLAY_PAD,
+        reset_pad: int = DEFAULT_RESET_PAD,
+        out: TextIO | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -130,6 +148,12 @@ class SetScreen(Screen):
         self.choose = choose
         self._choose_every = choose_every
         self.chosen = threading.Event()
+        self.pads = PadButtons(play_pad, reset_pad)
+        self._out = out
+        self._presses: queue.Queue[str] = queue.Queue()
+        self._pressing = 0
+        self._pad_lock = threading.Lock()
+        self._pad_said: dict[str, Any] | None = None
 
     def start(self) -> None:
         super().start()
@@ -139,6 +163,68 @@ class SetScreen(Screen):
         self._http.RequestHandlerClass = _handler(self)
         if self.choose is not None:
             threading.Thread(target=self._choose, daemon=True).start()
+        threading.Thread(target=self._press_pads, daemon=True).start()
+
+    # --- pads 15 and 16 (#28) -------------------------------------------------------------
+
+    def reply(self, address: str, args: Sequence[Any]) -> None:
+        super().reply(address, args)
+        if address != PAD_HITS or not self.workshop.link.on:
+            return
+        for name in self.pads.heard(args):
+            with self._pad_lock:
+                self._pressing += 1
+            self._presses.put(name)
+
+    def _press_pads(self) -> None:
+        """Press the buttons one at a time, off the thread that receives the replies."""
+        while True:
+            name = self._presses.get()
+            try:
+                self._press(name)
+            finally:
+                with self._pad_lock:
+                    self._pressing -= 1
+
+    def _press(self, name: str) -> None:
+        pad = self.pads.pads[name]
+        error = False
+        try:
+            if name == "play":
+                self.workshop.play()
+                text = "Live plays home verse"
+            else:
+                text = self.workshop.reset()
+        except Refused as refused:
+            text, error = str(refused), True
+        except Exception as problem:  # a press must never stop the thread
+            text, error = f"{type(problem).__name__}: {problem}", True
+        line = f"pad {pad}: {text}"
+        if not error:
+            self.workshop.link.note(line)
+        with self._pad_lock:
+            n = (self._pad_said or {}).get("n", 0) + 1
+            self._pad_said = {"n": n, "text": line, "error": error}
+        print(line, file=self._out or sys.stdout, flush=True)
+
+    def pad_state(self) -> dict[str, Any]:
+        """``pad`` (the last press, or ``None``) and ``pads`` for the page's state."""
+        with self._pad_lock:
+            said = dict(self._pad_said) if self._pad_said is not None else None
+        on = self.workshop.link.on
+        return {
+            "pad": said,
+            "pads": {k: v if on and v else None for k, v in self.pads.pads.items()},
+        }
+
+    def wait_pads(self, seconds: float = 10.0) -> None:
+        """Wait until the presses asked for are done (for tests)."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            with self._pad_lock:
+                if self._pressing == 0:
+                    return
+            time.sleep(0.01)
 
     def _choose(self) -> None:
         """Ask for the set once the engine has said it has it; once only."""
@@ -184,9 +270,7 @@ def _handler(screen: SetScreen) -> Callable[..., BaseHTTPRequestHandler]:
                 if not (self._host_ok() and self._token_ok(self.headers.get(TOKEN_HEADER) or "")):
                     self._answer(403, {"error": "refused: not the screen's own page"})
                     return
-                state = workshop.state()
-                state["playing"] = playing(screen.current()[1])
-                self._answer(200, state)
+                self._answer(200, _state(screen))
             elif url.path.startswith("/set/audio/"):
                 token = (parse_qs(url.query).get("token") or [""])[0]
                 if not (self._host_ok() and self._token_ok(token)):
@@ -244,9 +328,7 @@ def _handler(screen: SetScreen) -> Callable[..., BaseHTTPRequestHandler]:
             except Refused as refused:
                 self._answer(refused.status, {"error": str(refused)})
                 return
-            state = workshop.state()
-            state["playing"] = playing(screen.current()[1])
-            self._answer(200, state)
+            self._answer(200, _state(screen))
 
         def _json(self) -> dict[str, Any]:
             try:
@@ -300,6 +382,13 @@ def _handler(screen: SetScreen) -> Callable[..., BaseHTTPRequestHandler]:
             self.wfile.write(part)
 
     return Handler
+
+
+def _state(screen: SetScreen) -> dict[str, Any]:
+    state = screen.workshop.state()
+    state["playing"] = playing(screen.current()[1])
+    state.update(screen.pad_state())
+    return state
 
 
 def _strength(value: Any) -> float | None:
