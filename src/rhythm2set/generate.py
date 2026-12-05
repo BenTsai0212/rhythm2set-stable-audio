@@ -69,6 +69,7 @@ def duration_seconds(bars: int, bpm: float) -> float:
 def prompt_for(clip: ClipSpec, description: str, bpm: float, extra: str = "") -> str:
     parts = [
         description.strip(),
+        words.LEAD,
         words.COLUMN_WORDS[clip.column],
         words.PART_WORDS[clip.part],
         extra.strip(),

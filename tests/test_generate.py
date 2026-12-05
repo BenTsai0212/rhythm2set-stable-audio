@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from rhythm2set import generate
+from rhythm2set import generate, words
 from rhythm2set.stability import Client
 
 KEY = "sk-test-SECRET-4f9a"
@@ -152,6 +152,36 @@ def test_refuses_durations_outside_the_audio_to_audio_range(
     assert api.sent == []
 
 
+DRUM_WORDS = ("drum", "percussion")
+
+
+def test_no_drum_words_after_the_lead() -> None:
+    after_lead = [*words.COLUMN_WORDS.values(), *words.PART_WORDS.values(), words.ENDING]
+    for text in after_lead:
+        for word in DRUM_WORDS:
+            assert word not in text.lower(), f"{text!r} mentions {word!r}"
+    assert "no drums" in words.LEAD
+
+
+@pytest.mark.parametrize("clip", generate.CLIPS, ids=generate.CLIP_IDS)
+def test_prompt_order(clip: generate.ClipSpec) -> None:
+    prompt = generate.prompt_for(clip, "warm rhodes", 88, "extra words")
+    assert prompt.startswith(f"warm rhodes, {words.LEAD}, ")
+    assert prompt.endswith(", extra words, 88 BPM")
+    rest = prompt.removeprefix(f"warm rhodes, {words.LEAD}")
+    for word in DRUM_WORDS:
+        assert word not in rest.lower()
+    expected = [
+        "warm rhodes",
+        words.LEAD,
+        words.COLUMN_WORDS[clip.column],
+        words.PART_WORDS[clip.part],
+        "extra words",
+        "88 BPM",
+    ]
+    assert prompt == ", ".join(part for part in expected if part)
+
+
 def test_plan_for_a_default_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -161,7 +191,7 @@ def test_plan_for_a_default_run(
     text = capsys.readouterr().out
     heads = [line.split()[0] for line in text.splitlines() if not line.startswith(" ")]
     assert heads == list(generate.CLIP_IDS)
-    assert "prompt:   warm rhodes, 88 BPM, instrumental, no drums, no percussion" in text
+    assert "prompt:   warm rhodes, instrumental, no drums, 88 BPM" in text
     assert text.count("duration: 21.818 s") == 6
     assert "source:   laid-back-verse" in text
     assert [line.split()[-1] for line in text.splitlines() if "strength:" in line] == [
