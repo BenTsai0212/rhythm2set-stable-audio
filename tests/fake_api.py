@@ -41,6 +41,11 @@ class FakeApi:
         self.sent: list[Sent] = []
         self.result_status = 200
         self.echo_key_in_error = False
+        self.fail_after: int | None = None
+        """With ``result_status``: results fail only once this many clips were made."""
+        self.busy_polls = 0
+        """This many polls answer ``503`` before the usual answers."""
+        self.made = 0
         self.hold: threading.Semaphore | None = None
         """When set, every submit waits for one release before it is answered."""
         self._polls: dict[str, int] = {}
@@ -82,13 +87,21 @@ class FakeApi:
                     Sent("GET", self.path, {k.lower(): v for k, v in self.headers.items()})
                 )
                 generation = self.path.rsplit("/", 1)[1]
+                if api.busy_polls > 0:
+                    api.busy_polls -= 1
+                    self._answer(503, b'{"errors": ["busy"]}')
+                    return
                 api._polls[generation] = api._polls.get(generation, 0) + 1
+                failing = api.result_status != 200 and (
+                    api.fail_after is None or api.made >= api.fail_after
+                )
                 if api._polls[generation] == 1:
                     self._answer(202, b'{"status": "in-progress"}')
-                elif api.result_status != 200:
+                elif failing:
                     detail = self.headers["authorization"] if api.echo_key_in_error else "boom"
                     self._answer(api.result_status, f'{{"errors": ["{detail}"]}}'.encode())
                 else:
+                    api.made += 1
                     self._answer(200, b"RIFF" + api._prompts[generation].encode())
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

@@ -1,9 +1,12 @@
 """A small Stability AI client for Stable Audio 3, using only the standard library.
 
 Both endpoints take ``multipart/form-data`` and answer ``202`` with an id; the result is
-polled until it answers ``200`` with the audio.
+polled until it answers ``200`` with the audio. A ``5xx`` or ``429`` answer, or a
+connection that fails, is tried again a few times with a growing wait (#11); a submit
+that was answered ``202`` is never sent again.
 """
 
+import http.client
 import json
 import time
 import urllib.error
@@ -25,6 +28,10 @@ class ApiError(Exception):
     """The API answered with an error, or did not finish in time."""
 
 
+class ConnectionFailed(ApiError):
+    """The API could not be reached, or the connection broke; worth trying again."""
+
+
 def urllib_transport(
     method: str, url: str, headers: Mapping[str, str], body: bytes | None
 ) -> tuple[int, bytes]:
@@ -35,7 +42,9 @@ def urllib_transport(
     except urllib.error.HTTPError as error:
         return int(error.code), bytes(error.read())
     except urllib.error.URLError as error:
-        raise ApiError(f"could not reach the API: {error.reason}") from None
+        raise ConnectionFailed(f"could not reach the API: {error.reason}") from None
+    except (OSError, http.client.HTTPException) as error:
+        raise ConnectionFailed(f"the connection to the API failed: {error!r}") from None
 
 
 def multipart(
@@ -72,6 +81,13 @@ class Client:
     poll_seconds: float = 2.0
     max_polls: int = 450
     sleep: Callable[[float], None] = field(default=time.sleep)
+    tries: int = 4
+    retry_seconds: float = 2.0
+    """The wait before the second try; it doubles before each later one."""
+    busy_seconds: float = 10.0
+    """The same for a ``429`` answer (too many requests)."""
+    on_retry: Callable[[str], None] | None = None
+    """Told one line before each new try."""
 
     def _headers(self) -> dict[str, str]:
         return {"authorization": f"Bearer {self.key}", "accept": "audio/*"}
@@ -115,7 +131,7 @@ class Client:
         content_type, body = multipart(fields, files)
         headers = {**self._headers(), "content-type": content_type}
         url = f"{self.base}/v2beta/audio/stable-audio/{kind}"
-        status, answer = self.transport("POST", url, headers, body)
+        status, answer = self._send(kind, "POST", url, headers, body)
         if status != 202:
             raise self._fail(kind, status, answer)
         try:
@@ -127,10 +143,38 @@ class Client:
     def _poll(self, generation: str) -> bytes:
         url = f"{self.base}/v2beta/audio/results/{generation}"
         for _ in range(self.max_polls):
-            status, answer = self.transport("GET", url, self._headers(), None)
+            status, answer = self._send("result", "GET", url, self._headers(), None)
             if status == 200:
                 return answer
             if status != 202:
                 raise self._fail("result", status, answer)
             self.sleep(self.poll_seconds)
         raise ApiError(f"result not ready after {self.max_polls} polls")
+
+    def _send(
+        self, what: str, method: str, url: str, headers: Mapping[str, str], body: bytes | None
+    ) -> tuple[int, bytes]:
+        """One request, tried again on ``5xx``, ``429`` or a failed connection; any other
+        answer (``202`` included) is returned at once."""
+        for attempt in range(1, self.tries + 1):
+            try:
+                status, answer = self.transport(method, url, headers, body)
+            except ConnectionFailed as problem:
+                if attempt == self.tries:
+                    raise ConnectionFailed(f"{problem} (after {attempt} tries)") from None
+                reason, wait = str(problem), self.retry_seconds
+            else:
+                if not (status >= 500 or status == 429):
+                    return status, answer
+                if attempt == self.tries:
+                    failed = self._fail(what, status, answer)
+                    raise ApiError(f"{failed} (after {attempt} tries)")
+                reason = f"{what} answered status {status}"
+                wait = self.busy_seconds if status == 429 else self.retry_seconds
+            wait *= 2 ** (attempt - 1)
+            if self.on_retry is not None:
+                self.on_retry(
+                    f"retrying: {reason}; try {attempt + 1} of {self.tries} in {wait:g} s"
+                )
+            self.sleep(wait)
+        raise AssertionError("unreachable")  # pragma: no cover

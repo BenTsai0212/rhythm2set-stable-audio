@@ -15,8 +15,9 @@ Every ``/set/`` route asks what the toolkit asks of ``/control``: the screen's o
 as ``?token=``). Only ``127.0.0.1`` is bound, as in the toolkit.
 
 Routes: ``GET /set/state``; ``POST /set/new`` ``{description}``; ``POST /set/again``
-``{clip, words, strength}``; ``POST /set/remake``; ``POST /set/previous`` ``{clip}``;
-``GET /set/audio/<clip>`` (one of the six clip ids, never a path).
+``{clip, words, strength}``; ``POST /set/continue``; ``POST /set/remake``;
+``POST /set/previous`` ``{clip}``; ``GET /set/audio/<clip>``
+(one of the six clip ids, never a path).
 """
 
 import hmac
@@ -142,6 +143,8 @@ def _handler(screen: SetScreen) -> Callable[..., BaseHTTPRequestHandler]:
                         str(asked.get("words", "")),
                         _strength(asked.get("strength")),
                     )
+                elif path == "/set/continue":
+                    workshop.continue_set()
                 elif path == "/set/remake":
                     workshop.remake()
                 elif path == "/set/previous":
