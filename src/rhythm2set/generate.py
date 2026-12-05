@@ -1,0 +1,334 @@
+"""Generate the six clips of a set with Stable Audio 3 and keep a record on disk.
+
+    uv run python -m rhythm2set.generate "<description>" --out <folder> [--plan]
+
+Real generation needs ``STABILITY_API_KEY`` and costs credits; it is run by a person with
+their own key. ``--plan`` prints what would be sent and calls nothing.
+"""
+
+import argparse
+import json
+import os
+import random
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, TextIO
+
+from rhythm2set import words
+from rhythm2set.stability import API_BASE, KEY_VARIABLE, ApiError, Client
+
+FORMAT = "rhythm2set-set"
+FORMAT_VERSION = 1
+MIN_SOURCE_SECONDS = 6.0
+MAX_SOURCE_SECONDS = 380.0
+MAX_SEED = 4294967294
+
+
+@dataclass(frozen=True)
+class ClipSpec:
+    id: str
+    column: str
+    part: str
+    source: str | None
+    strength: float | None
+
+
+# Dependency order: every clip comes after its source.
+CLIPS: tuple[ClipSpec, ...] = (
+    ClipSpec("home-verse", "home", "verse", None, None),
+    ClipSpec("home-chorus", "home", "chorus", "home-verse", 0.75),
+    ClipSpec("laid-back-verse", "laid-back", "verse", "home-verse", 0.9),
+    ClipSpec("laid-back-chorus", "laid-back", "chorus", "laid-back-verse", 0.75),
+    ClipSpec("driving-verse", "driving", "verse", "home-verse", 0.9),
+    ClipSpec("driving-chorus", "driving", "chorus", "driving-verse", 0.75),
+)
+CLIP_IDS = tuple(clip.id for clip in CLIPS)
+
+
+class SetupError(Exception):
+    """The settings or the folder do not allow the run; nothing was sent."""
+
+
+@dataclass(frozen=True)
+class PlannedClip:
+    id: str
+    prompt: str
+    source: str | None
+    strength: float | None
+    duration: float
+
+
+def duration_seconds(bars: int, bpm: float) -> float:
+    """Length of ``bars`` bars of 4/4 at ``bpm``."""
+    return bars * 4 * 60 / bpm
+
+
+def prompt_for(clip: ClipSpec, description: str, bpm: float, extra: str = "") -> str:
+    parts = [
+        description.strip(),
+        words.COLUMN_WORDS[clip.column],
+        words.PART_WORDS[clip.part],
+        extra.strip(),
+        words.ENDING.format(bpm=f"{bpm:g}"),
+    ]
+    return ", ".join(part for part in parts if part)
+
+
+def plan(
+    description: str,
+    bpm: float,
+    bars: int,
+    only: Sequence[str] = (),
+    extra_words: dict[str, str] | None = None,
+    strengths: dict[str, float] | None = None,
+) -> list[PlannedClip]:
+    if bpm <= 0 or bars <= 0:
+        raise SetupError("--bpm and --bars must be greater than 0")
+    duration = duration_seconds(bars, bpm)
+    if not MIN_SOURCE_SECONDS <= duration <= MAX_SOURCE_SECONDS:
+        raise SetupError(
+            f"{bars} bars at {bpm:g} BPM last {duration:.3f} s; audio-to-audio needs "
+            f"{MIN_SOURCE_SECONDS:g} to {MAX_SOURCE_SECONDS:g} s. Change --bars or --bpm."
+        )
+    extra_words = extra_words or {}
+    strengths = strengths or {}
+    for clip_id, value in strengths.items():
+        spec = next(clip for clip in CLIPS if clip.id == clip_id)
+        if spec.source is None:
+            raise SetupError(f"{clip_id} is made from text and has no strength")
+        if not 0 <= value <= 1:
+            raise SetupError(f"strength for {clip_id} must be between 0 and 1")
+    chosen = set(only) if only else set(CLIP_IDS)
+    return [
+        PlannedClip(
+            id=clip.id,
+            prompt=prompt_for(clip, description, bpm, extra_words.get(clip.id, "")),
+            source=clip.source,
+            strength=strengths.get(clip.id, clip.strength),
+            duration=duration,
+        )
+        for clip in CLIPS
+        if clip.id in chosen
+    ]
+
+
+def print_plan(clips: Sequence[PlannedClip], out: TextIO) -> None:
+    for clip in clips:
+        how = "text-to-audio" if clip.source is None else "audio-to-audio"
+        print(f"{clip.id} ({how})", file=out)
+        print(f"  prompt:   {clip.prompt}", file=out)
+        print(f"  source:   {clip.source or 'none'}", file=out)
+        strength = "none" if clip.strength is None else f"{clip.strength:g}"
+        print(f"  strength: {strength}", file=out)
+        print(f"  duration: {clip.duration:.3f} s", file=out)
+
+
+# --- the record on disk ---------------------------------------------------------------
+
+
+def load_record(folder: Path) -> dict[str, Any]:
+    path = folder / "set.json"
+    if not path.exists():
+        return {"format": FORMAT, "format_version": FORMAT_VERSION, "clips": {}}
+    record: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    if record.get("format") != FORMAT or record.get("format_version") != FORMAT_VERSION:
+        raise SetupError(f"{path} is not a {FORMAT} file of version {FORMAT_VERSION}")
+    return record
+
+
+def mark_stale(record: dict[str, Any]) -> None:
+    """A clip is out of date when its source has a newer version than the one it was made from."""
+    clips: dict[str, Any] = record["clips"]
+    for entry in clips.values():
+        source = entry.get("source")
+        if source is None:
+            entry["stale"] = False
+            continue
+        current = clips.get(source, {}).get("version")
+        entry["stale"] = current != entry.get("source_version")
+
+
+def save_record(folder: Path, record: dict[str, Any]) -> None:
+    mark_stale(record)
+    ordered = {key: record["clips"][key] for key in CLIP_IDS if key in record["clips"]}
+    record["clips"] = ordered
+    path = folder / "set.json"
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def check_sources(folder: Path, record: dict[str, Any], clips: Sequence[PlannedClip]) -> None:
+    made_in_run = {clip.id for clip in clips}
+    for clip in clips:
+        if clip.source is None or clip.source in made_in_run:
+            continue
+        if clip.source not in record["clips"] or not (folder / f"{clip.source}.wav").exists():
+            raise SetupError(
+                f"{clip.id} is made from {clip.source}, which is not in {folder}; "
+                f"make it first or add it to --only"
+            )
+
+
+def check_timing(
+    record: dict[str, Any], bpm: float, bars: int, clips: Sequence[PlannedClip]
+) -> None:
+    kept = [key for key in record["clips"] if key not in {clip.id for clip in clips}]
+    if kept and (record.get("bpm") != bpm or record.get("bars") != bars):
+        raise SetupError(
+            f"set.json was made at {record.get('bpm')} BPM, {record.get('bars')} bars; "
+            "use the same --bpm and --bars, or a new folder"
+        )
+
+
+def store_clip(
+    folder: Path, record: dict[str, Any], clip: PlannedClip, seed: int, audio: bytes
+) -> int:
+    clips: dict[str, Any] = record["clips"]
+    previous = clips.get(clip.id)
+    earlier: list[dict[str, Any]] = []
+    version = 1
+    current = folder / f"{clip.id}.wav"
+    if previous is not None:
+        version = int(previous["version"]) + 1
+        kept_name = f"{clip.id}.v{previous['version']}.wav"
+        if current.exists():
+            current.replace(folder / kept_name)
+        summary = {key: value for key, value in previous.items() if key not in {"earlier", "stale"}}
+        summary["file"] = kept_name
+        earlier = [*previous.get("earlier", []), summary]
+    temporary = folder / f"{clip.id}.wav.tmp"
+    temporary.write_bytes(audio)
+    temporary.replace(current)
+    source_version = None if clip.source is None else clips[clip.source]["version"]
+    clips[clip.id] = {
+        "version": version,
+        "file": current.name,
+        "prompt": clip.prompt,
+        "seed": seed,
+        "strength": clip.strength,
+        "source": clip.source,
+        "source_version": source_version,
+        "duration": clip.duration,
+        "made_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "stale": False,
+        "earlier": earlier,
+    }
+    return version
+
+
+def run(
+    description: str,
+    folder: Path,
+    bpm: float,
+    bars: int,
+    clips: Sequence[PlannedClip],
+    client: Client,
+    out: TextIO,
+    choose_seed: Callable[[], int],
+) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    record = load_record(folder)
+    record.update(description=description, bpm=bpm, bars=bars)
+    for clip in clips:
+        seed = choose_seed()
+        print(f"{clip.id}: generating (seed {seed})", file=out, flush=True)
+        if clip.source is None:
+            audio = client.text_to_audio(clip.prompt, clip.duration, seed)
+        else:
+            assert clip.strength is not None
+            source = folder / f"{clip.source}.wav"
+            audio = client.audio_to_audio(clip.prompt, clip.duration, seed, source, clip.strength)
+        version = store_clip(folder, record, clip, seed, audio)
+        save_record(folder, record)
+        print(f"{clip.id}: version {version} written to {clip.id}.wav", file=out, flush=True)
+    stale = [key for key, entry in record["clips"].items() if entry.get("stale")]
+    if stale:
+        print(f"out of date (made from an older source): {', '.join(stale)}", file=out)
+
+
+# --- command line ---------------------------------------------------------------------
+
+
+def _pairs(values: Sequence[str], option: str) -> dict[str, str]:
+    pairs: dict[str, str] = {}
+    for value in values:
+        clip_id, sep, text = value.partition("=")
+        if not sep:
+            raise SetupError(f"{option} takes <clip id>=<value>, got {value!r}")
+        if clip_id not in CLIP_IDS:
+            raise SetupError(f"{option}: unknown clip {clip_id!r}; clips: {', '.join(CLIP_IDS)}")
+        pairs[clip_id] = text
+    return pairs
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="python -m rhythm2set.generate",
+        description="Generate the six clips of a set with Stable Audio 3.",
+        epilog=f"Real generation reads the key from {KEY_VARIABLE} and costs credits.",
+    )
+    p.add_argument("description", help="a short description of the music")
+    p.add_argument("--out", required=True, type=Path, help="the set folder")
+    p.add_argument("--bpm", type=float, default=88)
+    p.add_argument("--bars", type=int, default=8)
+    p.add_argument("--only", nargs="+", choices=CLIP_IDS, default=[], metavar="CLIP")
+    p.add_argument("--words", action="append", default=[], metavar="CLIP=TEXT")
+    p.add_argument("--strength", action="append", default=[], metavar="CLIP=0..1")
+    p.add_argument("--plan", action="store_true", help="print what would be sent and stop")
+    return p
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    client: Client | None = None,
+    out: TextIO | None = None,
+    err: TextIO | None = None,
+    choose_seed: Callable[[], int] | None = None,
+    api_base: str = API_BASE,
+    poll_seconds: float = 2.0,
+) -> int:
+    out = out or sys.stdout
+    err = err or sys.stderr
+    args = parser().parse_args(argv)
+    try:
+        extra = _pairs(args.words, "--words")
+        strengths: dict[str, float] = {}
+        for clip_id, text in _pairs(args.strength, "--strength").items():
+            try:
+                strengths[clip_id] = float(text)
+            except ValueError:
+                raise SetupError(f"--strength for {clip_id} must be a number") from None
+        clips = plan(args.description, args.bpm, args.bars, args.only, extra, strengths)
+        folder: Path = args.out
+        record = load_record(folder)
+        check_sources(folder, record, clips)
+        check_timing(record, args.bpm, args.bars, clips)
+        if args.plan:
+            print_plan(clips, out)
+            return 0
+        if client is None:
+            key = os.environ.get(KEY_VARIABLE, "").strip()
+            if not key:
+                raise SetupError(
+                    f"{KEY_VARIABLE} is not set; set it to your Stability AI key. Nothing was sent."
+                )
+            client = Client(key=key, base=api_base, poll_seconds=poll_seconds)
+    except SetupError as error:
+        print(f"error: {error}", file=err)
+        return 2
+    seeder = choose_seed or (lambda: random.SystemRandom().randint(1, MAX_SEED))
+    try:
+        run(args.description, folder, args.bpm, args.bars, clips, client, out, seeder)
+    except ApiError as error:
+        print(f"error: {error}", file=err)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

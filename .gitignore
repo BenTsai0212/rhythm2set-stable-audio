@@ -12,3 +12,6 @@ __pycache__/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
+
+# Generated audio (rhythm2set.generate); never committed
+sets/
