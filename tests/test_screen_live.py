@@ -245,3 +245,116 @@ def test_the_screen_asks_the_engine_for_the_set_once(
         assert asked == [("live", "set", ["rhythm2set"])] * 3
     finally:
         screen.close()
+
+
+# --- Play and Reset (#24) -----------------------------------------------------------------
+
+
+def test_play_starts_live_at_the_home_verse(api: FakeApi, fake: FakeLive, web: Page) -> None:
+    refused = web.post("/set/play")
+    assert refused.status == 400 and "no set yet" in refused.json()["error"]
+    assert fake.changes() == []
+    made_set(web)
+    sent(web)
+    before = len(fake.commands)
+    answer = web.post("/set/play")
+    assert answer.status == 200 and answer.json()["live"]["note"] == "Live plays home verse"
+    assert [(c, p) for c, p in fake.commands[before:] if not c.startswith("get_")] == [
+        ("fire_clip", {"track_index": 1, "clip_index": 0}),
+        ("start_playback", {}),
+    ]
+    assert fake.playing
+
+
+def test_play_is_refused_when_the_home_verse_is_not_in_live(
+    api: FakeApi, fake: FakeLive, web: Page
+) -> None:
+    made_set(web)
+    sent(web)
+    fake.tracks[1]["slots"][0] = False
+    before = len(fake.changes())
+    refused = web.post("/set/play")
+    assert refused.status == 409 and "home-verse is not in Live" in refused.json()["error"]
+    assert len(fake.changes()) == before
+
+
+def test_reset_puts_live_at_the_start(fake: FakeLive, web: Page) -> None:
+    fake.playing = True
+    answer = web.post("/set/reset")
+    assert answer.status == 200
+    assert answer.json()["live"]["note"] == "Live stopped at the start"
+    assert fake.changes() == [("stop_playback", {}), ("set_arrangement_time", {"time": 0.0})]
+    assert (fake.playing, fake.time) == (False, 0.0)
+
+
+def test_reset_stops_twice_with_a_script_without_the_playhead_command(
+    fake: FakeLive, web: Page
+) -> None:
+    fake.playing = True
+    fake.unknown.add("set_arrangement_time")
+    answer = web.post("/set/reset")
+    assert answer.status == 200
+    assert answer.json()["live"]["note"] == (
+        "Live stopped (sent stop twice; check that Live is at 1.1.1)"
+    )
+    assert [c for c, _ in fake.changes()] == [
+        "stop_playback",
+        "set_arrangement_time",
+        "stop_playback",
+    ]
+    assert (fake.playing, fake.time) == (False, 0.0)
+
+
+def test_reset_stops_twice_on_another_refusal_and_logs_what_live_said(
+    fake: FakeLive, web: Page
+) -> None:
+    fake.playing = True
+    fake.refuse["set_arrangement_time"] = "Invalid parameter: time"
+    answer = web.post("/set/reset")
+    assert answer.status == 200
+    assert answer.json()["live"]["note"] == (
+        "Live stopped (sent stop twice; check that Live is at 1.1.1)"
+    )
+    assert [c for c, _ in fake.changes()] == [
+        "stop_playback",
+        "set_arrangement_time",
+        "stop_playback",
+    ]
+    out = web.workshop.link._out
+    assert isinstance(out, io.StringIO)
+    assert "Live refused set_arrangement_time: Invalid parameter: time" in out.getvalue()
+
+
+def test_reset_says_when_live_does_not_answer(api: FakeApi, sets: Path) -> None:
+    link = LiveLink(sets, 1, port=closed_port(), out=io.StringIO())
+    web, close = open_page(api, sets, link=link)
+    try:
+        refused = web.post("/set/reset")
+        assert refused.status == 409 and "cannot reach Live" in refused.json()["error"]
+    finally:
+        close()
+
+
+def test_play_and_reset_need_the_token(fake: FakeLive, web: Page) -> None:
+    for path in ("/set/play", "/set/reset"):
+        assert web.request("POST", path, {}, token=None).status == 403
+        assert web.request("POST", path, {}, token="wrong").status == 403
+    assert fake.commands == []
+
+
+def test_play_and_reset_without_a_track(api: FakeApi, fake: FakeLive, sets: Path) -> None:
+    web, close = open_page(api, sets)
+    try:
+        made_set(web)
+        for path in ("/set/play", "/set/reset"):
+            refused = web.post(path)
+            assert refused.status == 400 and "--live-track" in refused.json()["error"]
+        assert fake.commands == []
+    finally:
+        close()
+
+
+def test_the_page_has_play_and_reset(web: Page) -> None:
+    text = web.request("GET", "/", token=None).body.decode()
+    for words in ('id="bandplay"', 'id="bandreset"', "/set/play", "/set/reset", "Live is off"):
+        assert words in text

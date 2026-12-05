@@ -48,6 +48,7 @@ from rhythm2set.generate import (
 from rhythm2set.live import (
     CAPTIONS,
     DEFAULT_DRIVING_MOVE,
+    HOME_CLIP,
     LiveError,
     install_set_file,
     moves_in,
@@ -410,6 +411,28 @@ class Workshop:
             raise Refused(f"{clip_id} is not ready")
         try:
             self.link.fire(clip_id)
+        except LiveError as problem:
+            raise Refused(str(problem), 409) from None
+
+    def play(self) -> None:
+        """Start Live at the home verse of the open set (#24)."""
+        if not self.link.on:
+            raise Refused("Live is off: start the screen with --live-track")
+        with self._lock:
+            self._record()
+        if self.audio(HOME_CLIP) is None:
+            raise Refused(f"{HOME_CLIP} is not made yet")
+        try:
+            self.link.play()
+        except LiveError as problem:
+            raise Refused(str(problem), 409) from None
+
+    def reset(self) -> str:
+        """Stop Live and put it back at the start (#24); the line for the page."""
+        if not self.link.on:
+            raise Refused("Live is off: start the screen with --live-track")
+        try:
+            return self.link.reset()
         except LiveError as problem:
             raise Refused(str(problem), 409) from None
 

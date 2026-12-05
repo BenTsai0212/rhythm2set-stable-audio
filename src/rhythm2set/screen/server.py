@@ -18,7 +18,9 @@ Routes: ``GET /set/state`` (with ``field``, what the tempo field shows, #17);
 ``POST /set/new`` ``{description, tempo}`` (``tempo`` as typed, optional, #17); ``POST /set/again``
 ``{clip, words, strength}``; ``POST /set/continue``; ``POST /set/remake``;
 ``POST /set/previous`` ``{clip}``; ``POST /set/live`` (send every clip to Live again);
-``POST /set/fire`` ``{clip}`` (launch the clip in Live); ``GET /set/audio/<clip>``
+``POST /set/fire`` ``{clip}`` (launch the clip in Live); ``POST /set/play`` (start Live at
+the home verse, #24); ``POST /set/reset`` (stop Live at the start, #24; ``live.note`` says
+which way was used); ``GET /set/audio/<clip>``
 (one of the six clip ids, never a path). The state also names the clip the engine is
 on (``playing``), read from the toolkit's view of the engine (#14).
 
@@ -207,6 +209,10 @@ def _handler(screen: SetScreen) -> Callable[..., BaseHTTPRequestHandler]:
                     workshop.send_to_live()
                 elif path == "/set/fire":
                     workshop.fire(str(asked.get("clip", "")))
+                elif path == "/set/play":
+                    workshop.play()
+                elif path == "/set/reset":
+                    workshop.reset()
                 else:
                     self._answer(404, {"error": "not found"})
                     return

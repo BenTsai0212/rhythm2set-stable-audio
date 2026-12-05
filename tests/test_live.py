@@ -282,3 +282,80 @@ def test_an_older_set_file_with_another_move_is_rewritten(tmp_path: Path) -> Non
     assert live.main(["set-file", "--data", str(tmp_path)], out=io.StringIO()) == 0
     found = read_set(target)
     assert found.variants[2].move == "hats-16ths" and found.tempo == 88
+
+
+# --- play and reset (#24) -----------------------------------------------------------------
+
+
+def test_play_fires_the_home_verse_and_starts_the_transport(fake: FakeLive) -> None:
+    fake.tracks[1]["slots"][0] = True
+    with live.Live(port=fake.port) as link:
+        assert live.play(link, "Clips").index == 1
+    assert fake.changes() == [
+        ("fire_clip", {"track_index": 1, "clip_index": 0}),
+        ("start_playback", {}),
+    ]
+    assert fake.playing
+
+
+def test_play_refuses_an_empty_home_slot(fake: FakeLive) -> None:
+    with live.Live(port=fake.port) as link, pytest.raises(live.LiveError, match="not in Live"):
+        live.play(link, 1)
+    assert fake.changes() == []
+
+
+def test_reset_puts_the_playhead_at_the_start(fake: FakeLive) -> None:
+    fake.playing = True
+    with live.Live(port=fake.port) as link:
+        assert live.reset(link) == live.STOPPED_AT_START
+    assert fake.changes() == [("stop_playback", {}), ("set_arrangement_time", {"time": 0.0})]
+    assert (fake.playing, fake.time) == (False, 0.0)
+
+
+def test_reset_stops_twice_when_the_playhead_command_is_unknown(fake: FakeLive) -> None:
+    fake.playing = True
+    fake.unknown.add("set_arrangement_time")
+    with live.Live(port=fake.port) as link:
+        assert live.reset(link) == live.STOPPED_TWICE
+    assert fake.changes() == [
+        ("stop_playback", {}),
+        ("set_arrangement_time", {"time": 0.0}),
+        ("stop_playback", {}),
+    ]
+    assert (fake.playing, fake.time) == (False, 0.0)
+    assert "sent stop twice" in live.STOPPED_TWICE
+
+
+def test_reset_stops_twice_on_any_refusal_of_the_playhead_command(fake: FakeLive) -> None:
+    fake.playing = True
+    fake.refuse["set_arrangement_time"] = "time out of range"
+    said: list[str] = []
+    with live.Live(port=fake.port) as link:
+        assert live.reset(link, log=said.append) == live.STOPPED_TWICE
+    assert [c for c, _ in fake.changes()] == [
+        "stop_playback",
+        "set_arrangement_time",
+        "stop_playback",
+    ]
+    assert (fake.playing, fake.time) == (False, 0.0)
+    assert said == ["Live refused set_arrangement_time: time out of range"]
+
+
+class Silent:
+    """Answers the stop, then does not answer the playhead command (#24)."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def request(self, command: str, params: dict[str, Any] | None = None) -> Any:
+        self.sent.append(command)
+        if command == live.SET_PLAYHEAD:
+            raise live.LiveError(f"{command}: no answer from Live (timed out)")
+        return {}
+
+
+def test_reset_fails_when_live_does_not_answer_the_playhead_command() -> None:
+    silent, said = Silent(), []
+    with pytest.raises(live.LiveError, match="no answer from Live"):
+        live.reset(silent, log=said.append)  # type: ignore[arg-type]
+    assert silent.sent == ["stop_playback", "set_arrangement_time"] and said == []
