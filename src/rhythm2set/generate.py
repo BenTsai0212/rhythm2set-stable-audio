@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from rhythm2set import words
+from rhythm2set import audio, words
 from rhythm2set.stability import API_BASE, KEY_VARIABLE, ApiError, Client
 
 FORMAT = "rhythm2set-set"
@@ -55,6 +55,10 @@ class SetupError(Exception):
     """The settings or the folder do not allow the run; nothing was sent."""
 
 
+class BadAudio(ApiError):
+    """The API answered with audio that cannot be cut to the clip's length (#13)."""
+
+
 @dataclass(frozen=True)
 class PlannedClip:
     id: str
@@ -63,6 +67,11 @@ class PlannedClip:
     strength: float | None
     duration: float
     words: str = ""
+
+    @property
+    def requested(self) -> int:
+        """Whole seconds asked of the API; the answer is cut to ``duration`` (#13)."""
+        return audio.request_seconds(self.duration)
 
 
 def duration_seconds(bars: int, bpm: float) -> float:
@@ -94,9 +103,11 @@ def plan(
     if bpm <= 0 or bars <= 0:
         raise SetupError("--bpm and --bars must be greater than 0")
     duration = duration_seconds(bars, bpm)
-    if not MIN_SOURCE_SECONDS <= duration <= MAX_SOURCE_SECONDS:
+    requested = audio.request_seconds(duration)
+    if not MIN_SOURCE_SECONDS <= requested <= MAX_SOURCE_SECONDS:
         raise SetupError(
-            f"{bars} bars at {bpm:g} BPM last {duration:.3f} s; audio-to-audio needs "
+            f"{bars} bars at {bpm:g} BPM last {duration:.3f} s, asked as {requested} s; "
+            "audio-to-audio needs "
             f"{MIN_SOURCE_SECONDS:g} to {MAX_SOURCE_SECONDS:g} s. Change --bars or --bpm."
         )
     extra_words = extra_words or {}
@@ -131,6 +142,32 @@ def print_plan(clips: Sequence[PlannedClip], out: TextIO) -> None:
         strength = "none" if clip.strength is None else f"{clip.strength:g}"
         print(f"  strength: {strength}", file=out)
         print(f"  duration: {clip.duration:.3f} s", file=out)
+        print(f"  asked:    {clip.requested} s, cut to the duration", file=out)
+
+
+def check_lengths(folder: Path, record: dict[str, Any]) -> list[str]:
+    """One line for each stored clip whose length is not the exact length of its bars,
+    such as clips made before they were cut (#13). Nothing is changed."""
+    bpm, bars = record.get("bpm"), record.get("bars")
+    if not isinstance(bpm, int | float) or not isinstance(bars, int) or bpm <= 0:
+        return []
+    lines: list[str] = []
+    for clip_id in record["clips"]:
+        path = folder / f"{clip_id}.wav"
+        if not path.exists():
+            continue
+        try:
+            frames, rate = audio.measure(path)
+        except audio.AudioError as problem:
+            lines.append(f"{clip_id}: cannot be measured: {problem}")
+            continue
+        needed = audio.exact_frames(bars, bpm, rate)
+        if frames != needed:
+            lines.append(
+                f"{clip_id}: {frames} frames ({frames / rate:.3f} s); {bars} bars at "
+                f"{bpm:g} BPM are {needed} frames ({needed / rate:.3f} s); make it again"
+            )
+    return lines
 
 
 # --- the record on disk ---------------------------------------------------------------
@@ -211,7 +248,7 @@ def _keep_current(folder: Path, clip_id: str, entry: dict[str, Any]) -> list[dic
 
 
 def store_clip(
-    folder: Path, record: dict[str, Any], clip: PlannedClip, seed: int, audio: bytes
+    folder: Path, record: dict[str, Any], clip: PlannedClip, seed: int, cut: audio.Cut
 ) -> int:
     clips: dict[str, Any] = record["clips"]
     previous = clips.get(clip.id)
@@ -222,7 +259,7 @@ def store_clip(
         version = newest_version(previous) + 1
         earlier = _keep_current(folder, clip.id, previous)
     temporary = folder / f"{clip.id}.wav.tmp"
-    temporary.write_bytes(audio)
+    temporary.write_bytes(cut.data)
     temporary.replace(current)
     source_version = None if clip.source is None else clips[clip.source]["version"]
     clips[clip.id] = {
@@ -235,6 +272,8 @@ def store_clip(
         "source": clip.source,
         "source_version": source_version,
         "duration": clip.duration,
+        "frames": cut.frames,
+        "sample_rate": cut.sample_rate,
         "made_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "stale": False,
         "earlier": earlier,
@@ -292,12 +331,16 @@ def run(
             progress(clip.id, None)
         print(f"{clip.id}: generating (seed {seed})", file=out, flush=True)
         if clip.source is None:
-            audio = client.text_to_audio(clip.prompt, clip.duration, seed)
+            answer = client.text_to_audio(clip.prompt, clip.requested, seed)
         else:
             assert clip.strength is not None
             source = folder / f"{clip.source}.wav"
-            audio = client.audio_to_audio(clip.prompt, clip.duration, seed, source, clip.strength)
-        version = store_clip(folder, record, clip, seed, audio)
+            answer = client.audio_to_audio(clip.prompt, clip.requested, seed, source, clip.strength)
+        try:
+            cut = audio.cut(answer, bars, bpm)
+        except audio.AudioError as problem:
+            raise BadAudio(f"{clip.id}: {problem}; nothing was stored") from None
+        version = store_clip(folder, record, clip, seed, cut)
         save_record(folder, record)
         print(f"{clip.id}: version {version} written to {clip.id}.wav", file=out, flush=True)
         if progress is not None:
@@ -368,6 +411,11 @@ def main(
         check_timing(record, args.bpm, args.bars, clips)
         if args.plan:
             print_plan(clips, out)
+            wrong = check_lengths(folder, record)
+            if wrong:
+                print("stored clips that are not the exact length of their bars:", file=out)
+                for line in wrong:
+                    print(f"  {line}", file=out)
             return 0
         if client is None:
             key = os.environ.get(KEY_VARIABLE, "").strip()

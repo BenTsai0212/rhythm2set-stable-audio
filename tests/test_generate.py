@@ -3,16 +3,19 @@
 No test calls the real API.
 """
 
+import array
 import io
 import json
 import shlex
+import wave
 from pathlib import Path
 from typing import Any
 
+import fake_api
 import pytest
 from fake_api import KEY, FakeApi
 
-from rhythm2set import generate, words
+from rhythm2set import audio, generate, words
 from rhythm2set.stability import Client
 
 
@@ -105,6 +108,7 @@ def test_plan_for_a_default_run(
     assert heads == list(generate.CLIP_IDS)
     assert "prompt:   instrumental, no drums, warm rhodes, 88 BPM" in text
     assert text.count("duration: 21.818 s") == 6
+    assert text.count("asked:    22 s, cut to the duration") == 6
     assert "source:   laid-back-verse" in text
     assert [line.split()[-1] for line in text.splitlines() if "strength:" in line] == [
         "none",
@@ -134,12 +138,12 @@ def test_full_run_writes_six_clips_and_the_record(api: FakeApi, tmp_path: Path) 
         assert post.headers["accept"] == "audio/*"
         assert post.fields["model"] == "stable-audio-3"
         assert post.fields["output_format"] == "wav"
-        assert post.fields["duration"] == "21.818"
+        assert post.fields["duration"] == "22.000"
         assert int(post.fields["seed"]) > 0
     assert "strength" not in posts[0].fields
     assert [post.fields["strength"] for post in posts[1:]] == ["0.85", "0.9", "0.85", "0.9", "0.85"]
-    # audio-to-audio sends the source clip: the fake audio carries the source's prompt.
-    assert posts[3].files["audio"] == b"RIFF" + posts[2].fields["prompt"].encode()
+    # audio-to-audio sends the stored, cut source clip.
+    assert posts[3].files["audio"] == (folder / "laid-back-verse.wav").read_bytes()
     # every result was polled twice: 202, then 200.
     assert len([s for s in api.sent if s.method == "GET"]) == 12
 
@@ -149,7 +153,8 @@ def test_full_run_writes_six_clips_and_the_record(api: FakeApi, tmp_path: Path) 
     assert (data["description"], data["bpm"], data["bars"]) == ("warm rhodes", 88, 8)
     assert list(data["clips"]) == list(generate.CLIP_IDS)
     for index, (clip_id, entry) in enumerate(data["clips"].items()):
-        assert (folder / f"{clip_id}.wav").read_bytes() == b"RIFF" + entry["prompt"].encode()
+        assert audio.measure(folder / f"{clip_id}.wav") == (174545, 8000)
+        assert (entry["frames"], entry["sample_rate"]) == (174545, 8000)
         assert entry["version"] == 1
         assert entry["seed"] == 101 + index
         assert entry["duration"] == pytest.approx(21.818181, rel=1e-6)
@@ -314,3 +319,74 @@ def test_a_run_that_stops_part_way_can_be_continued(api: FakeApi, tmp_path: Path
     assert list(data["clips"]) == list(generate.CLIP_IDS)
     assert "brass stabs" in data["clips"]["driving-chorus"]["prompt"]
     assert not any(entry["stale"] for entry in data["clips"].values())
+
+
+def frames_of(path: Path) -> tuple[int, int, int, int, bytes]:
+    with wave.open(str(path), "rb") as reader:
+        return (
+            reader.getnframes(),
+            reader.getframerate(),
+            reader.getnchannels(),
+            reader.getsampwidth(),
+            reader.readframes(reader.getnframes()),
+        )
+
+
+@pytest.mark.parametrize(
+    ("bpm", "asked", "seconds", "frames"),
+    [("90", "22.000", 22.0, 940800), ("96", "20.000", 20.0, 882000)],
+)
+def test_clips_are_cut_to_the_exact_length_of_their_bars(
+    api: FakeApi, tmp_path: Path, bpm: str, asked: str, seconds: float, frames: int
+) -> None:
+    api.rate, api.channels, api.width, api.seconds = 44100, 2, 2, seconds
+    folder = tmp_path / "s"
+    code, _, err = call(api, "x", "--out", str(folder), "--bpm", bpm, "--only", "home-verse")
+    assert (code, err) == (0, "")
+    assert api.posts()[0].fields["duration"] == asked
+    count, rate, channels, width, data = frames_of(folder / "home-verse.wav")
+    assert (count, rate, channels, width) == (frames, 44100, 2, 2)
+    entry = record(folder)["clips"]["home-verse"]
+    assert (entry["frames"], entry["sample_rate"]) == (frames, 44100)
+    assert entry["duration"] == pytest.approx(8 * 240 / float(bpm))
+    samples = array.array("h", data)
+    assert samples[0] != 0
+    assert samples[-2:].tolist() == [0, 0]  # the last frame, both channels, is silent
+    fade = samples[-2 * 220 :: 2].tolist()
+    assert fade == sorted(fade, reverse=True) and fade[0] > fade[-1]
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [({"seconds": 21.0}, "926100 frames"), ({"body": b"RIFF-not-a-wav"}, "not a PCM WAV")],
+)
+def test_short_or_unreadable_audio_fails_the_clip_and_stores_nothing(
+    api: FakeApi, tmp_path: Path, change: dict[str, Any], message: str
+) -> None:
+    api.rate = 44100
+    for name, value in change.items():
+        setattr(api, name, value)
+    folder = tmp_path / "s"
+    code, out, err = call(api, "x", "--out", str(folder), "--bpm", "90")
+    assert code == 1
+    assert err.startswith("error: home-verse: ") and message in err
+    assert "nothing was stored" in err
+    assert len(api.posts()) == 1
+    assert not (folder / "home-verse.wav").exists()
+    assert not (folder / "set.json").exists() or record(folder)["clips"] == {}
+
+
+def test_plan_reports_stored_clips_of_the_wrong_length(
+    api: FakeApi, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = tmp_path / "s"
+    assert call(api, "x", "--out", str(folder), "--bpm", "90")[0] == 0
+    old = fake_api.wav(21.0, 8000, 1, 2, 30)
+    (folder / "home-chorus.wav").write_bytes(old)
+    before = all_written(folder)
+    assert generate.main(["x", "--out", str(folder), "--bpm", "90", "--plan"]) == 0
+    text = capsys.readouterr().out
+    assert "not the exact length" in text
+    assert "home-chorus: 168000 frames (21.000 s); 8 bars at 90 BPM are 170667 frames" in text
+    assert "home-verse:" not in text.split("not the exact length")[1]
+    assert all_written(folder) == before
