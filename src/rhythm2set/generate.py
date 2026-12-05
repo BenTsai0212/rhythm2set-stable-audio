@@ -7,9 +7,11 @@ their own key. ``--plan`` prints what would be sent and calls nothing.
 """
 
 import argparse
+import dataclasses
 import json
 import os
 import random
+import shlex
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -346,6 +348,7 @@ def main(
     choose_seed: Callable[[], int] | None = None,
     api_base: str = API_BASE,
     poll_seconds: float = 2.0,
+    retry_seconds: float = 2.0,
 ) -> int:
     out = out or sys.stdout
     err = err or sys.stderr
@@ -372,17 +375,44 @@ def main(
                 raise SetupError(
                     f"{KEY_VARIABLE} is not set; set it to your Stability AI key. Nothing was sent."
                 )
-            client = Client(key=key, base=api_base, poll_seconds=poll_seconds)
+            client = Client(
+                key=key, base=api_base, poll_seconds=poll_seconds, retry_seconds=retry_seconds
+            )
     except SetupError as error:
         print(f"error: {error}", file=err)
         return 2
+    if client.on_retry is None:
+        client = dataclasses.replace(
+            client, on_retry=lambda line: print(line, file=out, flush=True)
+        )
     seeder = choose_seed or (lambda: random.SystemRandom().randint(1, MAX_SEED))
+    made: list[str] = []
+
+    def progress(clip_id: str, version: int | None) -> None:
+        if version is not None:
+            made.append(clip_id)
+
     try:
-        run(args.description, folder, args.bpm, args.bars, clips, client, out, seeder)
+        run(args.description, folder, args.bpm, args.bars, clips, client, out, seeder, progress)
     except ApiError as error:
         print(f"error: {error}", file=err)
+        missing = [clip.id for clip in clips if clip.id not in made]
+        if made:
+            print(f"made: {', '.join(made)}; to continue: {continuing(args, missing)}", file=err)
         return 1
     return 0
+
+
+def continuing(args: argparse.Namespace, missing: Sequence[str]) -> str:
+    """The command that makes ``missing`` with the same settings (#11)."""
+    words = [
+        *("--bpm", f"{args.bpm:g}", "--bars", str(args.bars)),
+        *(f"--words={pair}" for pair in args.words if pair.partition("=")[0] in missing),
+        *(f"--strength={pair}" for pair in args.strength if pair.partition("=")[0] in missing),
+    ]
+    command = ["uv", "run", "python", "-m", "rhythm2set.generate", args.description]
+    command += ["--out", str(args.out), *words, "--only", *missing]
+    return shlex.join(command)
 
 
 if __name__ == "__main__":

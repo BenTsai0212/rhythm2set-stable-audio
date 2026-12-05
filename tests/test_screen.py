@@ -95,7 +95,7 @@ class Page:
 
 
 def open_page(
-    api: FakeApi, sets: Path, environ: dict[str, str] | None = None
+    api: FakeApi, sets: Path, environ: dict[str, str] | None = None, retry_seconds: float = 0
 ) -> tuple[Page, Callable[[], None]]:
     seeds = iter(range(1001, 9999))
     log = io.StringIO()
@@ -103,6 +103,7 @@ def open_page(
         sets,
         api_base=api.base,
         poll_seconds=0,
+        retry_seconds=retry_seconds,
         choose_seed=lambda: next(seeds),
         environ={"STABILITY_API_KEY": KEY} if environ is None else environ,
         out=log,
@@ -145,7 +146,9 @@ def test_page_keeps_the_toolkit_screen_and_replaces_the_band_block(web: Page) ->
     assert text.count('id="map"') == 1 and text.count('id="title"') == 1
     for colour in ("#d8c6a0", "#a394ff", "#56d3c2", "#ff8a65", "#ffb23e"):
         assert colour in text
-    for words in ("from your words", "play half-time", "play four-on-the-floor", "GENERATING"):
+    for words in ("from your words", "play half-time", "four-on-the-floor", "GENERATING"):
+        assert words in text
+    for words in ("RETRYING", "Continue", "/set/continue"):
         assert words in text
     assert page().count("<script>") == 2
 
@@ -210,6 +213,66 @@ def test_a_failed_new_set_leaves_the_set_as_it_was(api: FakeApi, web: Page) -> N
     assert after["description"] == "first" and after["made"] == 6
     assert (web.workshop.folder / "home-verse.wav").read_bytes() == before
     assert any(p.name.endswith("-unfinished") for p in web.workshop.sets.iterdir())
+
+
+def test_a_new_set_that_fails_part_way_keeps_its_clips(api: FakeApi, web: Page) -> None:
+    made_set(web, "first")
+    api.result_status, api.fail_after = 500, 6 + 3
+    assert web.post("/set/new", {"description": "second"}).status == 200
+    failed = web.settled()
+    assert "status 500" in failed["error"] and "press Continue" in failed["error"]
+    assert failed["description"] == "second" and failed["made"] == 3
+    assert failed["missing"] == ALL[3:] and failed["can_continue"] is True
+    assert [failed["clips"][c]["state"] for c in ALL] == ["ready"] * 3 + ["empty"] * 3
+    kept = [p for p in web.workshop.sets.iterdir() if p.name.startswith("set-")]
+    assert [generate.load_record(p)["description"] for p in kept] == ["first"]
+    assert "error:" in web.log.getvalue() and "retrying:" in web.log.getvalue()
+
+    # the page still answers: a clip plays, the status route reports no job
+    assert web.audio("home-verse").status == 200
+    assert web.audio("driving-chorus").status == 404
+    assert web.post("/set/previous", {"clip": "home-verse"}).status == 400  # answers, no v0
+
+    api.result_status = 200
+    sent = len(api.posts())
+    answer = web.post("/set/continue")
+    assert answer.status == 200 and answer.json()["job"]["clips"] == ALL[3:]
+    final = web.settled()
+    assert final["made"] == 6 and final["error"] is None and final["can_continue"] is False
+    assert final["missing"] == [] and final["stale"] == []
+    assert prompts(api)[sent:] == [generate.prompt_for(c, "second", 88) for c in generate.CLIPS[3:]]
+    assert web.post("/set/continue").status == 400  # nothing missing
+
+
+def test_a_failed_job_ends_and_every_route_answers(
+    api: FakeApi, web: Page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made_set(web)
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise KeyError("something unexpected")
+
+    monkeypatch.setattr("rhythm2set.screen.workshop.run", broken)
+    assert web.post("/set/again", {"clip": "home-verse"}).status == 200
+    failed = web.settled()
+    assert failed["job"] is None and "KeyError" in failed["error"]
+    monkeypatch.undo()
+    assert web.post("/set/again", {"clip": "home-chorus"}).status == 200
+    assert web.settled()["error"] is None
+    assert web.post("/set/previous", {"clip": "home-chorus"}).status == 200
+
+
+def test_a_retried_clip_shows_as_retrying(api: FakeApi, tmp_path: Path) -> None:
+    web, close = open_page(api, tmp_path / "sets", retry_seconds=0.5)
+    try:
+        api.busy_polls = 1
+        assert web.post("/set/new", {"description": "x"}).status == 200
+        seen = web.until(lambda s: s["clips"]["home-verse"]["state"] == "retrying")
+        assert "status 503" in seen["job"]["retry"]
+        api.busy_polls = 0
+        assert web.until(lambda s: s["job"] is None, seconds=10)["made"] == 6
+    finally:
+        close()
 
 
 def test_make_again_with_words_and_strength(api: FakeApi, web: Page) -> None:

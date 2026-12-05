@@ -26,13 +26,17 @@
   var playing = null;
   var message = null;
   var audio = new Audio();
-  audio.addEventListener("ended", function () { playing = null; draw(); });
+  audio.addEventListener("ended", function () { playing = null; redraw(); });
   audio.addEventListener("error", function () { if (playing) { playing = null; say("this clip cannot be played"); } });
 
+  /* One failed render must not stop the polling or the buttons (#11). */
+  function redraw() {
+    try { draw(); } catch (problem) { if (window.console) { console.error("band block:", problem); } }
+  }
   function say(text) {
     message = { text: text, until: Date.now() + MESSAGE_MS };
-    draw();
-    setTimeout(draw, MESSAGE_MS + 10);
+    redraw();
+    setTimeout(redraw, MESSAGE_MS + 10);
   }
   function ask(path, body) {
     message = null;
@@ -44,7 +48,7 @@
       return response.json().then(function (found) {
         if (!response.ok) { say(found.error || "refused"); return; }
         state = found;
-        draw();
+        redraw();
         poll(true);
       }, function () { say("refused"); });
     }, function () { say("the screen does not answer"); });
@@ -59,9 +63,8 @@
     fetch("/set/state", { headers: { "X-Screen-Token": TOKEN } }).then(function (response) {
       return response.ok ? response.json() : null;
     }).then(function (found) {
-      if (found) { state = found; draw(); }
-      poll(false);
-    }, function () { poll(false); });
+      if (found) { state = found; redraw(); }
+    }).catch(function () { /* the next poll tries again */ }).then(function () { poll(false); });
   }
 
   function hear(id) {
@@ -73,7 +76,7 @@
       audio.src = "/set/audio/" + id + "?token=" + encodeURIComponent(TOKEN) + "&v=" + state.clips[id].version;
       audio.play().catch(function () { /* the error event says why */ });
     }
-    draw();
+    redraw();
   }
   function pick(id) {
     picked = picked === id ? null : id;
@@ -82,7 +85,7 @@
       $("editwords").value = clip.words || "";
       $("editrange").value = String(Math.round(100 * (clip.strength || 0.85)));
     }
-    draw();
+    redraw();
   }
 
   function button(text, label, onClick, on) {
@@ -103,7 +106,8 @@
     name.setAttribute("aria-label", nameOf(id));
     name.title = nameOf(id);
     name.appendChild(el("i", "tri"));
-    name.appendChild(el("span", null, clip.state === "generating" ? "GENERATING" : clip.state === "ready" ? part : part + " · empty"));
+    var shown = { generating: "GENERATING", retrying: "RETRYING", ready: part }[clip.state] || part + " · empty";
+    name.appendChild(el("span", null, shown));
     box.appendChild(name);
     if (clip.state === "ready") {
       box.appendChild(button(playing === id ? "stop" : "play", (playing === id ? "Stop " : "Play ") + nameOf(id) + " here", function () { hear(id); }, playing === id));
@@ -124,7 +128,7 @@
     var go = $("bandgo");
     go.classList.toggle("busy", busy);
     $("bandled").classList.toggle("on", busy || state.made > 0);
-    $("bandgotext").textContent = busy ? "Working" : state.made > 0 ? "New set" : "Generate";
+    label();
 
     $("band").classList.toggle("editing", picked !== null);
     $("bandin").hidden = picked !== null;
@@ -154,7 +158,7 @@
 
     var info = $("bandinfo");
     var own = message && message.until > Date.now() ? message.text : null;
-    var problem = own || state.error;
+    var problem = own || state.error || (busy && job.retry) || null;
     info.classList.toggle("err", !!problem);
     info.textContent = problem || state.bars + " bars · " + state.bpm + " bpm · no drums · orange = out of date";
     info.title = problem || "";
@@ -182,10 +186,20 @@
     note.style.setProperty("--nc", colour);
   }
 
+  /* Continue while the open set misses clips and the description is the set's own;
+     once the description is changed the button makes a new set. */
+  function continuing() {
+    return !!state && state.can_continue && $("bandwords").value.trim() === state.description;
+  }
+  function label() {
+    if (!state) { return; }
+    $("bandgotext").textContent = state.job ? "Working" : continuing() ? "Continue" : state.made > 0 ? "New set" : "Generate";
+  }
   $("bandgo").addEventListener("click", function () {
-    if (state && state.job) { return; }
-    ask("/set/new", { description: $("bandwords").value });
+    if (!state || state.job) { return; }
+    if (continuing()) { ask("/set/continue", {}); } else { ask("/set/new", { description: $("bandwords").value }); }
   });
+  $("bandwords").addEventListener("input", label);
   $("bandwords").addEventListener("keydown", function (event) {
     if (event.key === "Enter") { $("bandgo").click(); }
     event.stopPropagation();
@@ -202,7 +216,7 @@
     ask("/set/again", body);
   });
   $("editback").addEventListener("click", function () { if (picked) { ask("/set/previous", { clip: picked }); } });
-  $("editdone").addEventListener("click", function () { picked = null; draw(); });
+  $("editdone").addEventListener("click", function () { picked = null; redraw(); });
   $("bandremake").addEventListener("click", function () { ask("/set/remake", {}); });
   load();
 })();

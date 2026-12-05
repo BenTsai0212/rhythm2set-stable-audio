@@ -31,17 +31,17 @@
 .bandclip .tri { width: 0.65em; height: 0.75em; }
 .bandclip.ready { color: var(--text); border-style: solid; border-color: #0b0b0d; }
 .bandclip.ready .tri { display: none; }
-.bandclip.generating { color: var(--b-work); border-style: solid; border-color: var(--b-work); }
+.bandclip.generating, .bandclip.retrying { color: var(--b-work); border-style: solid; border-color: var(--b-work); }
 .bandclip.stale { color: var(--b-old); border-style: dashed; border-color: var(--b-old); }
 .bandclip.picked { border-color: var(--white); }
 .bandclip .act { flex: none; height: 1.75em; padding: 0 0.35em; font-size: 0.78em; }
 .bandclip .act.on { color: var(--amber); }
 @media (prefers-reduced-motion: no-preference) {
-  .bandclip.generating .bname > *, .bandgo.busy .led { animation: blink 0.68s steps(2, jump-none) infinite; }
+  .bandclip.generating .bname > *, .bandclip.retrying .bname > *, .bandgo.busy .led { animation: blink 0.68s steps(2, jump-none) infinite; }
 }
 .bandfoot { flex: none; display: flex; align-items: center; gap: 0.6em; min-height: 1.9em; font-size: 0.8em; color: var(--dim); }
 .bandinfo { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.bandinfo.err { color: var(--b-old); font-size: 1em; }
+.bandinfo.err { color: var(--b-old); font-size: 1em; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 .bandremake { flex: none; height: 2.2em; padding: 0 0.8em; color: var(--b-old); }
 .bandnote { flex: none; display: flex; align-items: center; gap: 0.5em; white-space: nowrap; color: var(--nc, var(--b-work)); }
 .bandnote .led { background: var(--nc, var(--b-work)); box-shadow: 0 0 0.6em var(--nc, var(--b-work)); }

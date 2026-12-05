@@ -5,6 +5,7 @@ No test calls the real API.
 
 import io
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from rhythm2set.stability import Client
 def call(api: FakeApi, *args: str, use_env: bool = False) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     seeds = iter(range(101, 200))
-    client = None if use_env else Client(key=KEY, base=api.base, poll_seconds=0)
+    client = None if use_env else Client(key=KEY, base=api.base, poll_seconds=0, retry_seconds=0)
     code = generate.main(
         list(args),
         client=client,
@@ -27,6 +28,7 @@ def call(api: FakeApi, *args: str, use_env: bool = False) -> tuple[int, str, str
         choose_seed=lambda: next(seeds),
         api_base=api.base,
         poll_seconds=0,
+        retry_seconds=0,
     )
     return code, out.getvalue(), err.getvalue()
 
@@ -284,3 +286,31 @@ def test_previous_command(api: FakeApi, tmp_path: Path, capsys: pytest.CaptureFi
     assert entry["earlier"][0]["file"] == "laid-back-verse.v2.wav"
     assert data["clips"]["laid-back-chorus"]["stale"] is False
     assert (folder / "laid-back-verse.wav").read_bytes() == first
+
+
+def test_a_run_that_stops_part_way_can_be_continued(api: FakeApi, tmp_path: Path) -> None:
+    folder = tmp_path / "s"
+    api.result_status, api.fail_after = 500, 3
+    words = ["--words", "driving-chorus=brass stabs", "--words", "home-verse=dark"]
+    code, out, err = call(api, "warm rhodes", "--out", str(folder), "--bpm", "90", *words)
+    assert code == 1
+    assert "status 500" in err and "(after 4 tries)" in err
+    assert out.count("retrying:") == 3
+    assert list(record(folder)["clips"]) == list(generate.CLIP_IDS[:3])
+    hint = err.splitlines()[-1]
+    assert hint.startswith("made: home-verse, home-chorus, laid-back-verse; to continue: ")
+    command = hint.split("to continue: ")[1]
+    assert command.endswith("--only laid-back-chorus driving-verse driving-chorus")
+    assert "--bpm 90" in command and "--words=driving-chorus=brass stabs" in command
+    assert "home-verse=dark" not in command
+
+    api.result_status = 200
+    sent = len(api.posts())
+    args = command.split(" rhythm2set.generate ")[1]
+    code, _, err = call(api, "warm rhodes", *shlex.split(args)[1:])
+    assert (code, err) == (0, "")
+    assert len(api.posts()) == sent + 3
+    data = record(folder)
+    assert list(data["clips"]) == list(generate.CLIP_IDS)
+    assert "brass stabs" in data["clips"]["driving-chorus"]["prompt"]
+    assert not any(entry["stale"] for entry in data["clips"].values())

@@ -1,9 +1,10 @@
 """Where the screen makes a set: one set folder, one generation job at a time (#6).
 
 The open set is ``<sets>/current``. A new set is made in ``<sets>/new`` and becomes
-``current`` only when all six clips are made; the set that was there is kept as
-``<sets>/set-<time>``. A new set that fails is kept as ``<sets>/set-<time>-unfinished``
-and ``current`` stays as it was. Nothing is deleted.
+``current`` when all six clips are made, or when it fails after ``home-verse`` was made
+(the missing clips can then be made with "continue", #11); the set that was there is
+kept as ``<sets>/set-<time>``. A new set that fails before ``home-verse`` is kept as
+``<sets>/set-<time>-unfinished`` and ``current`` stays as it was. Nothing is deleted.
 
 The key is read from ``STABILITY_API_KEY`` when a job starts; it is handed to the
 client and never kept here, put in a state or printed.
@@ -51,11 +52,13 @@ class Refused(Exception):
 @dataclass
 class Job:
     kind: str
-    """``set``, ``again`` or ``remake``."""
+    """``set``, ``continue``, ``again`` or ``remake``."""
     folder: Path
     clips: list[str]
     done: list[str] = field(default_factory=list)
     now: str | None = None
+    retry: str | None = None
+    """The last retry line for the clip being made, if it is being tried again."""
 
 
 class Workshop:
@@ -67,6 +70,7 @@ class Workshop:
         *,
         api_base: str = API_BASE,
         poll_seconds: float = 2.0,
+        retry_seconds: float = 2.0,
         choose_seed: Callable[[], int] | None = None,
         environ: Mapping[str, str] = os.environ,
         out: TextIO | None = None,
@@ -76,6 +80,7 @@ class Workshop:
         self.bars = bars
         self._api_base = api_base
         self._poll_seconds = poll_seconds
+        self._retry_seconds = retry_seconds
         self._seed = choose_seed or (lambda: random.SystemRandom().randint(1, MAX_SEED))
         self._environ = environ
         self._out = out
@@ -112,8 +117,12 @@ class Workshop:
             working = job is not None and job.now == clip_id
             ready = bool(entry) and (folder / f"{clip_id}.wav").exists()
             version = int(entry.get("version", 0))
+            if working:
+                now = "retrying" if job is not None and job.retry else "generating"
+            else:
+                now = "ready" if ready else "empty"
             clips[clip_id] = {
-                "state": "generating" if working else "ready" if ready else "empty",
+                "state": now,
                 "version": version,
                 "versions": newest_version(entry) if entry else 0,
                 "can_back": any(int(e["version"]) < version for e in entry.get("earlier", [])),
@@ -122,12 +131,16 @@ class Workshop:
                 "stale": bool(entry.get("stale")),
                 "has_strength": SOURCES[clip_id] is not None,
             }
+        made_count = sum(1 for clip in clips.values() if clip["state"] == "ready")
+        description = record.get("description", "")
         return {
-            "description": record.get("description", ""),
+            "description": description,
             "bpm": record.get("bpm", self.bpm),
             "bars": record.get("bars", self.bars),
-            "made": sum(1 for clip in clips.values() if clip["state"] == "ready"),
+            "made": made_count,
             "of": len(CLIP_IDS),
+            "missing": [k for k in CLIP_IDS if clips[k]["state"] == "empty"],
+            "can_continue": job is None and 0 < made_count < len(CLIP_IDS) and bool(description),
             "stale": [k for k in CLIP_IDS if clips[k]["stale"] and clips[k]["state"] == "ready"],
             "job": None
             if job is None
@@ -137,6 +150,7 @@ class Workshop:
                 "done": len(job.done),
                 "of": len(job.clips),
                 "now": job.now,
+                "retry": job.retry,
             },
             "error": error,
             "key_variable": KEY_VARIABLE,
@@ -160,7 +174,13 @@ class Workshop:
                 f"{KEY_VARIABLE} is not set: set it to your Stability AI key in the shell "
                 "that starts the screen, then start it again. Nothing was sent."
             )
-        return Client(key=key, base=self._api_base, poll_seconds=self._poll_seconds)
+        return Client(
+            key=key,
+            base=self._api_base,
+            poll_seconds=self._poll_seconds,
+            retry_seconds=self._retry_seconds,
+            on_retry=self._retrying,
+        )
 
     def _idle(self) -> None:
         if self._job is not None:
@@ -181,6 +201,22 @@ class Workshop:
             if work.exists():
                 work.replace(self._aside("unfinished"))
             self._start(Job("set", work, [c.id for c in clips]), description, clips, client)
+
+    def continue_set(self) -> None:
+        """Make the clips the open set is missing, with its description, tempo and bars."""
+        with self._lock:
+            self._idle()
+            record = self._record()
+            missing = [k for k in CLIP_IDS if not self._has(record, k)]
+            if not missing:
+                raise Refused("the set has all its clips")
+            clips = self._plan(record, missing, {}, {})
+            client = self._client()
+            job = Job("continue", self.folder, missing)
+            self._start(job, record["description"], clips, client)
+
+    def _has(self, record: dict[str, Any], clip_id: str) -> bool:
+        return clip_id in record["clips"] and (self.folder / f"{clip_id}.wav").exists()
 
     def again(self, clip_id: str, extra: str, strength: float | None) -> None:
         with self._lock:
@@ -273,30 +309,40 @@ class Workshop:
             job = self._job
             if job is None:
                 return
+            job.retry = None
             if version is None:
                 job.now = clip_id
             else:
                 job.now = None
                 job.done.append(clip_id)
 
+    def _retrying(self, line: str) -> None:
+        with self._lock:
+            if self._job is not None:
+                self._job.retry = line
+        print(line, file=self._out or sys.stdout, flush=True)
+
     def _work(self, job: Job, description: str, clips: list[PlannedClip], client: Client) -> None:
+        """Make the clips; whatever happens, the job ends and the page can go on (#11)."""
         out = self._out or sys.stdout
-        record = load_record(job.folder) if job.kind != "set" else {}
-        bpm = record.get("bpm", self.bpm)
-        bars = record.get("bars", self.bars)
         error: str | None = None
         try:
+            record = load_record(job.folder) if job.kind != "set" else {}
+            bpm = record.get("bpm", self.bpm)
+            bars = record.get("bars", self.bars)
             run(description, job.folder, bpm, bars, clips, client, out, self._seed, self._progress)
         except ApiError as problem:
             error = str(problem)
-        except (SetupError, OSError, ValueError) as problem:
+        except Exception as problem:  # a job must always end, or every route answers 409
             error = f"{type(problem).__name__}: {problem}"
         if error is not None:
+            if job.kind == "set" and "home-verse" in job.done:
+                error += " (the clips made so far are kept: press Continue)"
             print(f"error: {error}", file=out, flush=True)
         with self._lock:
             try:
                 if job.kind == "set":
-                    if error is None:
+                    if error is None or "home-verse" in job.done:
                         if self.folder.exists():
                             self.folder.replace(self._aside())
                         job.folder.replace(self.folder)
@@ -304,5 +350,6 @@ class Workshop:
                         job.folder.replace(self._aside("unfinished"))
             except OSError as problem:
                 error = error or f"could not move the new set into place: {problem}"
-            self._error = error
-            self._job = None
+            finally:
+                self._error = error
+                self._job = None
