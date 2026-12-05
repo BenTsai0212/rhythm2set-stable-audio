@@ -45,16 +45,32 @@ class Child(Protocol):
     def wait(self, timeout: float | None = None) -> int: ...
 
 
+def in_use(port: int, kind: int) -> bool:
+    """Whether ``port`` on 127.0.0.1 is in use, probed the way it is bound afterwards (#21).
+
+    The screen's page (TCP) is served with address reuse, so the probe sets
+    ``SO_REUSEADDR`` too: connections the page left in TIME_WAIT after the last run do
+    not count, a live listener still does. A connection that succeeds also counts, for a
+    listener the bind alone would not see. The UDP ports are bound plainly, as the
+    engine and the screen bind them.
+    """
+    with socket.socket(socket.AF_INET, kind) as probe:
+        if kind == socket.SOCK_STREAM:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return True
+    if kind != socket.SOCK_STREAM:
+        return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+        client.settimeout(0.5)
+        return client.connect_ex(("127.0.0.1", port)) == 0
+
+
 def taken(ports: Sequence[tuple[int, int, str]] = PORTS) -> list[str]:
     """The ports in use on 127.0.0.1, each as ``<port> (<what>)``."""
-    found = []
-    for port, kind, what in ports:
-        with socket.socket(socket.AF_INET, kind) as probe:
-            try:
-                probe.bind(("127.0.0.1", port))
-            except OSError:
-                found.append(f"{port} ({what})")
-    return found
+    return [f"{port} ({what})" for port, kind, what in ports if in_use(port, kind)]
 
 
 def commands(args: argparse.Namespace) -> tuple[list[str], list[str]]:
