@@ -1,0 +1,20 @@
+{
+  "format": "mpc-iml-set",
+  "format_version": 1,
+  "name": "rhythm2set",
+  "title": "Rhythm2Set",
+  "description": "The six clips of a generated set: a verse and a chorus at home, laid back in half-time, and driving with four on the floor.",
+  "tempo": 88,
+  "channel": 16,
+  "levels": ["verse", "chorus"],
+  "variants": [
+    {"name": "home", "title": "Home"},
+    {"name": "laid-back", "title": "Laid back", "move": "half-time"},
+    {"name": "driving", "title": "Driving", "move": "four-on-the-floor"}
+  ],
+  "starts": {
+    "home": {"verse": 36, "chorus": 37},
+    "laid-back": {"verse": 38, "chorus": 39},
+    "driving": {"verse": 40, "chorus": 41}
+  }
+}

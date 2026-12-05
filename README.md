@@ -1,6 +1,6 @@
 # Rhythm2Set × Stable Audio 3
 
-Rhythm2Set is a drum-driven arrangement experience: you play through a set with the drums, and what you play moves the arrangement along. This repo builds that experience with sounds made by Stable Audio 3. It can generate the clips of a set; playing them from the drums arrives in later Issues.
+Rhythm2Set is a drum-driven arrangement experience: you play through a set with the drums, and what you play moves the arrangement along. This repo builds that experience with sounds made by Stable Audio 3. It generates the clips of a set and sends them into Ableton Live, where the toolkit's `play-set` launches them from the drums.
 
 It builds on [mpc-iml-toolkit](https://github.com/BenTsai0212/mpc-iml-toolkit), the interactive machine learning toolkit for the Akai MPC Sample and a Mac, installed from git at a pinned commit.
 
@@ -31,6 +31,54 @@ uv run python -m rhythm2set.generate "soulful boom bap, warm rhodes, late night"
 Options: `--bpm` (default 88), `--bars` (default 8), `--only <clip>…` to make only some clips (their sources must already be in the folder), `--words <clip>=<text>` for extra words in one clip's prompt, and `--strength <clip>=<0..1>` to change how far an audio-to-audio clip moves from its source. The words added for each column and part are in `src/rhythm2set/words.py`. A clip's prompt is the description, then `instrumental, no drums`, the column words, the part words, any `--words` text, and the tempo last, for example `warm rhodes, instrumental, no drums, 88 BPM` for `home-verse`.
 
 The folder holds `<clip>.wav` for the current version of each clip and `set.json` (format `rhythm2set-set`, version 1) with each clip's prompt, seed, strength, source, duration and version. Making a clip again keeps the earlier file as `<clip>.v<n>.wav`, and the clips made from it are marked `"stale": true` until they are made again. Nothing is remade automatically. The `sets/` folder is ignored by git: generated audio is never committed.
+
+## Play a set from the drums in Live
+
+The clips go into Ableton Live as the scenes of one audio track, and the toolkit's `play-set` launches those scenes from your drums. The commands below that reach Live are run by a person with Live open; coding agents and CI never touch a real Live.
+
+### One-time setup
+
+1. **The Remote Script.** Install the Remote Script of [ahujasid/ableton-mcp](https://github.com/ahujasid/ableton-mcp) (MIT) as its README describes, and select it as a Control Surface in Live's Settings > Link, Tempo & MIDI. It listens on `127.0.0.1:9877` and takes commands without a password, so the commands here only talk to a loopback address. Loading audio needs Live 12.0.5 or newer.
+2. **An audio track for the clips** and **six scenes**, one row for each clip from the top: `home-verse`, `home-chorus`, `laid-back-verse`, `laid-back-chorus`, `driving-verse`, `driving-chorus`.
+3. **A drum rack track** played from the MPC Sample, as in the toolkit's [play-set guide](https://github.com/BenTsai0212/mpc-iml-toolkit/blob/main/docs/play-set.md) (step 1).
+4. **The set file.** This package ships `rhythm2set.json`, a set file for `play-set` whose variants are `home`, `laid-back` (move `half-time`) and `driving` (move `four-on-the-floor`), each with a verse and a chorus. Copy it to the engine's data folder and check it:
+
+```bash
+uv run python -m rhythm2set.live set-file
+```
+
+```bash
+uv run python -m mpc_iml.sets check mpc-iml-data/sets/rhythm2set.json
+```
+
+`set-file` writes `mpc-iml-data/sets/rhythm2set.json` (`--data <folder>` for another data folder). It does not replace a copy you have edited unless you add `--force`.
+
+5. **Map the scenes to the notes** (channel 16), as in step 3 of the play-set guide, choosing the set `rhythm2set`:
+
+| Scene row | Clip | Note |
+| --- | --- | --- |
+| 0 | `home-verse` | 36 |
+| 1 | `home-chorus` | 37 |
+| 2 | `laid-back-verse` | 38 |
+| 3 | `laid-back-chorus` | 39 |
+| 4 | `driving-verse` | 40 |
+| 5 | `driving-chorus` | 41 |
+
+### Send a set
+
+See Live's tempo and tracks, changing nothing:
+
+```bash
+uv run python -m rhythm2set.live check
+```
+
+Load the six clips of a generated set into one audio track, by index or by name:
+
+```bash
+uv run python -m rhythm2set.live send sets/first --track 0
+```
+
+Each clip replaces whatever is in its slot and is named with its clip id. Before changing anything, `send` checks that every clip has its file, that Live answers, and that the track exists and is an audio track with enough clip slots; otherwise it stops with a message and changes nothing. It prints one line per clip, and a warning when Live's tempo is not the set's. Options: `--only <clip>…` sends only those clips, `--scenes <clip>=<row>` puts a clip in another row, and `--host` (a loopback address, default `127.0.0.1`) and `--port` (default `9877`) reach the Remote Script. Then play as in step 4 of the play-set guide.
 
 ## Run the checks
 

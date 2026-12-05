@@ -15,3 +15,6 @@ __pycache__/
 
 # Generated audio (rhythm2set.generate); never committed
 sets/
+
+# The engine's data folder (rhythm2set.live set-file); never committed
+mpc-iml-data/
