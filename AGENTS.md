@@ -20,6 +20,7 @@ Python 3.12，以 uv 管理環境。CI 的 `checks` job 在 Ubuntu 與 macOS（`
 - lint 與格式：`uv run ruff check`、`uv run ruff format --check`（修正格式：`uv run ruff format`）
 - 型別檢查：`uv run mypy`（strict，檢查 `src/`）
 - 測試：`uv run pytest`
+- 產生 set：`uv run python -m rhythm2set.generate "<描述>" --out <資料夾>`（六個八小節的 clip：`home`、`laid-back`、`driving` 各一個 verse 與 chorus，以 Stable Audio 3 經 Stability AI API 產生；`--bpm`（預設 88）、`--bars`（預設 8）、`--only <clip>…`、`--words <clip>=<文字>`、`--strength <clip>=<0..1>`；`--plan` 只印出要送出的內容，不呼叫 API、不需要金鑰；紀錄寫在 `<資料夾>/set.json`（格式 `rhythm2set-set` 版本 1），重做的 clip 保留舊版本、由它產生的 clip 標記 `stale`；prompt 的用字在 `src/rhythm2set/words.py`；#3）。金鑰只從環境變數 `STABILITY_API_KEY` 讀取；實際產生會花 credit，由人以自己的金鑰執行，agent 與 CI 不執行（`--plan` 除外）；預設輸出資料夾 `sets/` 不 commit
 - runner：`node tools/workflow/runner/agent-runner.mjs --dry-run`（試跑）、`--now`（由人執行一件；本 repo 未安裝排程）；見 `tools/workflow/runner/README.md`
 - 讀 Issue 與 PR：`node tools/workflow/read-trusted.mjs --issue N`／`--pr N`（只輸出可信身分的內容；見 `docs/workflow/agent-workflow.md` 第 0 步）
 - PR 描述檢查：`PR_BODY='Closes #1' PR_LABELS='[]' node tools/workflow/check-pr-body.mjs`
@@ -30,8 +31,8 @@ Python 3.12，以 uv 管理環境。CI 的 `checks` job 在 Ubuntu 與 macOS（`
 ## 3. 結構
 | 路徑 | 內容 |
 | --- | --- |
-| `src/rhythm2set/` | 本體（import 名稱 `rhythm2set`；套件名 `rhythm2set-stable-audio`） |
-| `tests/` | pytest 測試 |
+| `src/rhythm2set/` | 本體（import 名稱 `rhythm2set`；套件名 `rhythm2set-stable-audio`）；`generate.py` 產生 set 的命令與 `set.json`、`stability.py` Stability AI 的 HTTP client（只用標準函式庫）、`words.py` prompt 的用字 |
+| `tests/` | pytest 測試（`test_generate.py` 以本機的假 HTTP server 測試，不呼叫實際的 API） |
 | `pyproject.toml`、`uv.lock`、`.python-version`、`LICENSE` | 套件設定（MIT）、ruff／mypy／pytest 設定、鎖定的相依套件（含固定 commit 的 `mpc-iml-toolkit`） |
 | `docs/workflow/` | 憲法與 workflow 手冊 |
 | `docs/rfcs/`、`docs/adr/` | 專案章程與決策紀錄 |
