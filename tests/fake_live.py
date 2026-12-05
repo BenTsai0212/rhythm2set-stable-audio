@@ -1,6 +1,7 @@
 """A fake ableton-mcp Remote Script on a free local port (#5, #14); no test needs Live."""
 
 import json
+import os
 import socketserver
 from typing import Any
 
@@ -59,6 +60,10 @@ class FakeLive:
             }
         elif command == "set_tempo":
             self.tempo = float(params["tempo"])
+        elif command == "create_audio_clip" and not os.path.isabs(params["path"]):
+            # the Remote Script's own message (#18)
+            message = f"Audio file path must be absolute (got: {params['path']})"
+            return {"status": "error", "message": message}
         elif command in ("create_audio_clip", "delete_clip"):
             slots = self.tracks[params["track_index"]]["slots"]
             slots[params["clip_index"]] = command == "create_audio_clip"

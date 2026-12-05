@@ -98,6 +98,26 @@ def test_each_clip_goes_to_live_as_soon_as_it_is_made(
     assert "set_tempo" not in [c for c, _ in fake.commands]
 
 
+def test_a_relative_sets_folder_sends_absolute_paths(
+    api: FakeApi, fake: FakeLive, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    link = LiveLink(Path("sets"), 1, port=fake.port, out=io.StringIO())
+    assert link.sets == (tmp_path / "sets").resolve()
+    web, close = open_page(api, Path("sets"), link=link)
+    try:
+        assert web.post("/set/new", {"description": "warm rhodes"}).status == 200
+        state = sent(web)
+    finally:
+        close()
+    assert state["live"]["clips"] == dict.fromkeys(ALL, True)
+    paths = [Path(path) for _, path in created(fake)]
+    assert len(paths) == 6
+    for path in paths:
+        assert path.is_absolute() and path.is_file()
+        assert path.parent == (tmp_path / "sets" / "live").resolve()
+
+
 def test_again_previous_and_continue_keep_live_in_step(
     api: FakeApi, fake: FakeLive, web: Page
 ) -> None:

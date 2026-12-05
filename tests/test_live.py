@@ -75,6 +75,27 @@ def test_paths_are_absolute(fake: FakeLive, folder: Path, monkeypatch: pytest.Mo
     assert Path(path).is_absolute() and Path(path) == (folder / "home-verse.wav").resolve()
 
 
+def test_the_fake_refuses_a_relative_path_like_the_remote_script(fake: FakeLive) -> None:
+    reply = fake.answer("create_audio_clip", {"track_index": 1, "clip_index": 0, "path": "a.wav"})
+    assert reply == {
+        "status": "error",
+        "message": "Audio file path must be absolute (got: a.wav)",
+    }
+    assert fake.tracks[1]["slots"][0] is False
+
+
+def test_put_clip_sends_an_absolute_path_for_a_relative_one(
+    fake: FakeLive, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(folder)
+    with live.Live(port=fake.port) as connection:
+        target = live.audio_track(connection, 1, [0])
+        live.put_clip(connection, target, "home-verse", 0, Path("home-verse.wav"))
+    path = next(p["path"] for c, p in fake.changes() if c == "create_audio_clip")
+    assert path == str((folder / "home-verse.wav").resolve())
+    assert fake.tracks[1]["slots"][0] is True
+
+
 def test_only_and_scenes(fake: FakeLive, folder: Path) -> None:
     code, _, _ = run(
         fake,

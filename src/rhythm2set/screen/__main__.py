@@ -59,6 +59,7 @@ def main(argv: Sequence[str] | None = None, stop: threading.Event | None = None)
     )
     parser.add_argument("--engine-set", help="ask the engine for this set once it answers")
     args = parser.parse_args(argv)
+    args.sets = args.sets.resolve()
     try:
         link = LiveLink(args.sets, args.live_track, args.live_host, args.live_port)
     except LiveError as error:
