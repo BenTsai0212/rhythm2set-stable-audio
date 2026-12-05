@@ -80,7 +80,7 @@
     if (picked) {
       var clip = state.clips[picked];
       $("editwords").value = clip.words || "";
-      $("editrange").value = String(Math.round(100 * (clip.strength || 0.75)));
+      $("editrange").value = String(Math.round(100 * (clip.strength || 0.85)));
     }
     draw();
   }

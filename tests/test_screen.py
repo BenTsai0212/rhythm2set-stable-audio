@@ -185,7 +185,7 @@ def test_full_run_through_the_status_route(api: FakeApi, web: Page) -> None:
         assert (entry["state"], entry["version"], entry["versions"]) == ("ready", 1, 1)
         assert entry["can_back"] is False
     assert final["clips"]["home-verse"]["has_strength"] is False
-    assert final["clips"]["home-chorus"]["strength"] == 0.75
+    assert final["clips"]["home-chorus"]["strength"] == 0.85
     assert prompts(api) == [generate.prompt_for(c, "warm rhodes", 88) for c in generate.CLIPS]
     assert (web.workshop.folder / "set.json").exists()
 

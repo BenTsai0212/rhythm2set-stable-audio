@@ -36,14 +36,15 @@ class ClipSpec:
     strength: float | None
 
 
-# Dependency order: every clip comes after its source.
+# Dependency order: every clip comes after its source. Chorus clips default to 0.85,
+# column verses to 0.9 (#9).
 CLIPS: tuple[ClipSpec, ...] = (
     ClipSpec("home-verse", "home", "verse", None, None),
-    ClipSpec("home-chorus", "home", "chorus", "home-verse", 0.75),
+    ClipSpec("home-chorus", "home", "chorus", "home-verse", 0.85),
     ClipSpec("laid-back-verse", "laid-back", "verse", "home-verse", 0.9),
-    ClipSpec("laid-back-chorus", "laid-back", "chorus", "laid-back-verse", 0.75),
+    ClipSpec("laid-back-chorus", "laid-back", "chorus", "laid-back-verse", 0.85),
     ClipSpec("driving-verse", "driving", "verse", "home-verse", 0.9),
-    ClipSpec("driving-chorus", "driving", "chorus", "driving-verse", 0.75),
+    ClipSpec("driving-chorus", "driving", "chorus", "driving-verse", 0.85),
 )
 CLIP_IDS = tuple(clip.id for clip in CLIPS)
 
@@ -68,11 +69,12 @@ def duration_seconds(bars: int, bpm: float) -> float:
 
 
 def prompt_for(clip: ClipSpec, description: str, bpm: float, extra: str = "") -> str:
+    """The prompt for one clip: lead, part words, description, column words, extra, tempo."""
     parts = [
-        description.strip(),
         words.LEAD,
-        words.COLUMN_WORDS[clip.column],
         words.PART_WORDS[clip.part],
+        description.strip(),
+        words.COLUMN_WORDS[clip.column],
         extra.strip(),
         words.ENDING.format(bpm=f"{bpm:g}"),
     ]

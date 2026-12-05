@@ -55,6 +55,13 @@ def test_refuses_durations_outside_the_audio_to_audio_range(
 DRUM_WORDS = ("drum", "percussion")
 
 
+def test_chorus_default_strength() -> None:
+    by_part = {clip.id: clip.strength for clip in generate.CLIPS if clip.part == "chorus"}
+    assert by_part == dict.fromkeys(by_part, 0.85) and len(by_part) == 3
+    verses = [c.strength for c in generate.CLIPS if c.part == "verse" and c.source]
+    assert verses == [0.9, 0.9]
+
+
 def test_no_drum_words_after_the_lead() -> None:
     after_lead = [*words.COLUMN_WORDS.values(), *words.PART_WORDS.values(), words.ENDING]
     for text in after_lead:
@@ -66,16 +73,19 @@ def test_no_drum_words_after_the_lead() -> None:
 @pytest.mark.parametrize("clip", generate.CLIPS, ids=generate.CLIP_IDS)
 def test_prompt_order(clip: generate.ClipSpec) -> None:
     prompt = generate.prompt_for(clip, "warm rhodes", 88, "extra words")
-    assert prompt.startswith(f"warm rhodes, {words.LEAD}, ")
+    assert prompt.startswith(f"{words.LEAD}, ")
     assert prompt.endswith(", extra words, 88 BPM")
-    rest = prompt.removeprefix(f"warm rhodes, {words.LEAD}")
+    rest = prompt.removeprefix(words.LEAD)
     for word in DRUM_WORDS:
-        assert word not in rest.lower()
+        assert word not in rest.lower().replace("warm rhodes", "")
+    part = words.PART_WORDS[clip.part]
+    if part:
+        assert prompt.index(part) < prompt.index("warm rhodes")
     expected = [
-        "warm rhodes",
         words.LEAD,
+        part,
+        "warm rhodes",
         words.COLUMN_WORDS[clip.column],
-        words.PART_WORDS[clip.part],
         "extra words",
         "88 BPM",
     ]
@@ -91,16 +101,16 @@ def test_plan_for_a_default_run(
     text = capsys.readouterr().out
     heads = [line.split()[0] for line in text.splitlines() if not line.startswith(" ")]
     assert heads == list(generate.CLIP_IDS)
-    assert "prompt:   warm rhodes, instrumental, no drums, 88 BPM" in text
+    assert "prompt:   instrumental, no drums, warm rhodes, 88 BPM" in text
     assert text.count("duration: 21.818 s") == 6
     assert "source:   laid-back-verse" in text
     assert [line.split()[-1] for line in text.splitlines() if "strength:" in line] == [
         "none",
-        "0.75",
+        "0.85",
         "0.9",
-        "0.75",
+        "0.85",
         "0.9",
-        "0.75",
+        "0.85",
     ]
     assert not folder.exists()
 
@@ -125,7 +135,7 @@ def test_full_run_writes_six_clips_and_the_record(api: FakeApi, tmp_path: Path) 
         assert post.fields["duration"] == "21.818"
         assert int(post.fields["seed"]) > 0
     assert "strength" not in posts[0].fields
-    assert [post.fields["strength"] for post in posts[1:]] == ["0.75", "0.9", "0.75", "0.9", "0.75"]
+    assert [post.fields["strength"] for post in posts[1:]] == ["0.85", "0.9", "0.85", "0.9", "0.85"]
     # audio-to-audio sends the source clip: the fake audio carries the source's prompt.
     assert posts[3].files["audio"] == b"RIFF" + posts[2].fields["prompt"].encode()
     # every result was polled twice: 202, then 200.
