@@ -15,7 +15,14 @@ from pathlib import Path
 
 from mpc_iml.screen.server import CONTROL_PORT, HTTP_PORT, REPLY_PORT, PortTaken
 
-from rhythm2set.live import DEFAULT_HOST, DEFAULT_PORT, LiveError
+from rhythm2set.live import (
+    DEFAULT_DRIVING_MOVE,
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    DRIVING_MOVES,
+    LiveError,
+    driving_move,
+)
 from rhythm2set.screen.link import LiveLink
 from rhythm2set.screen.server import SetScreen
 from rhythm2set.screen.workshop import CURRENT, Workshop
@@ -58,14 +65,24 @@ def main(argv: Sequence[str] | None = None, stop: threading.Event | None = None)
         "--data", type=Path, help="the engine's data folder: a new set writes its set file there"
     )
     parser.add_argument("--engine-set", help="ask the engine for this set once it answers")
+    parser.add_argument(
+        "--driving-move",
+        default=DEFAULT_DRIVING_MOVE,
+        metavar="MOVE",
+        help=f"the move a new set's set file leads to DRIVING with (default "
+        f"{DEFAULT_DRIVING_MOVE}; one of {', '.join(DRIVING_MOVES)})",
+    )
     args = parser.parse_args(argv)
     args.sets = args.sets.resolve()
     try:
+        driving_move(args.driving_move)
         link = LiveLink(args.sets, args.live_track, args.live_host, args.live_port)
     except LiveError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
-    workshop = Workshop(args.sets, args.bpm, args.bars, link=link, data=args.data)
+    workshop = Workshop(
+        args.sets, args.bpm, args.bars, link=link, data=args.data, move=args.driving_move
+    )
     screen = SetScreen(
         workshop, args.port, args.engine_port, args.reply_port, choose=args.engine_set
     )

@@ -4,14 +4,16 @@
 
 1. checks that the ports of the engine and the screen are free (6450, 6451, 6452);
 2. opens the Live set given with ``--live-set`` (macOS ``open``), if any;
-3. writes the set file ``rhythm2set.json`` to ``<data>/sets/`` with the open set's tempo;
+3. writes the set file ``rhythm2set.json`` to ``<data>/sets/`` with the open set's tempo
+   and the move that leads to DRIVING (``--driving-move``, default ``hats-16ths``, #23);
 4. starts the engine with the ``play-set`` preset, the clock and a takes folder;
 5. starts ``rhythm2set.screen`` with the sets folder and the Live track, which asks the
    engine for the set ``rhythm2set`` once the engine answers.
 
 Ctrl-C stops both; when one stops by itself, the other is stopped too. Nothing here
 names a personal path: the Live set and the track come from options or from the
-environment variables ``RHYTHM2SET_LIVE_SET`` and ``RHYTHM2SET_LIVE_TRACK``. It is run
+environment variables ``RHYTHM2SET_LIVE_SET`` and ``RHYTHM2SET_LIVE_TRACK`` (and the move
+from ``RHYTHM2SET_DRIVING_MOVE``). It is run
 by a person with the MPC and Live; agents and CI only test its checks.
 """
 
@@ -26,7 +28,13 @@ from pathlib import Path
 from typing import Protocol, TextIO
 
 from rhythm2set.generate import SetupError, load_record
-from rhythm2set.live import LiveError, install_set_file
+from rhythm2set.live import (
+    DEFAULT_DRIVING_MOVE,
+    DRIVING_MOVES,
+    LiveError,
+    driving_move,
+    install_set_file,
+)
 
 SET_NAME = "rhythm2set"
 PORTS: tuple[tuple[int, int, str], ...] = (
@@ -36,6 +44,7 @@ PORTS: tuple[tuple[int, int, str], ...] = (
 )
 TRACK_VARIABLE = "RHYTHM2SET_LIVE_TRACK"
 LIVE_SET_VARIABLE = "RHYTHM2SET_LIVE_SET"
+MOVE_VARIABLE = "RHYTHM2SET_DRIVING_MOVE"
 
 
 class Child(Protocol):
@@ -80,6 +89,7 @@ def commands(args: argparse.Namespace) -> tuple[list[str], list[str]]:
     engine += ["--preset", "play-set", "--clock", "--takes", str(takes)]
     screen = [sys.executable, "-m", "rhythm2set.screen", "--sets", str(args.sets)]
     screen += ["--data", str(args.data), "--engine-set", SET_NAME]
+    screen += ["--driving-move", args.driving_move]
     if args.live_track:
         screen += ["--live-track", args.live_track]
     if args.no_browser:
@@ -117,6 +127,13 @@ def parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
         default=Path(environ[LIVE_SET_VARIABLE]) if environ.get(LIVE_SET_VARIABLE) else None,
         help=f"a Live set to open first (macOS; or {LIVE_SET_VARIABLE})",
     )
+    p.add_argument(
+        "--driving-move",
+        default=environ.get(MOVE_VARIABLE) or DEFAULT_DRIVING_MOVE,
+        metavar="MOVE",
+        help=f"the move that leads to DRIVING (default {DEFAULT_DRIVING_MOVE}, or "
+        f"{MOVE_VARIABLE}; one of {', '.join(DRIVING_MOVES)})",
+    )
     p.add_argument("--no-browser", action="store_true", help="do not open the page")
     return p
 
@@ -145,6 +162,11 @@ def main(
     out = out or sys.stdout
     args = parser(environ).parse_args(argv)
     args.sets = args.sets.resolve()
+    try:
+        driving_move(args.driving_move)
+    except LiveError as problem:
+        print(f"error: --driving-move: {problem}", file=out)
+        return 2
     busy = taken(ports)
     if busy:
         print(f"error: in use: {', '.join(busy)}; stop what uses them first", file=out)
@@ -160,7 +182,7 @@ def main(
     if not args.live_track:
         print(f"live: no track; add --live-track or set {TRACK_VARIABLE}", file=out)
     try:
-        install_set_file(args.data, False, out, set_tempo(args.sets))
+        install_set_file(args.data, False, out, set_tempo(args.sets), args.driving_move)
     except (LiveError, OSError) as problem:
         print(f"warning: set file not written: {problem}", file=out)
     engine, screen = commands(args)
