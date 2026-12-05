@@ -11,6 +11,10 @@ soon as it is made or brought back with Previous, and a clip's name fires it in 
 A new set can instead be made at the tempo typed in the page (#17); Live's tempo is then
 set to it first. Continue, Make again and Remake keep the set's own tempo.
 
+The sets made before are a library (#27): Open makes one of them the open set again
+without calling the API, and only the open set, the pinned sets and the five most
+recently used others stay in the sets folder; the rest are moved to ``<sets>/old/``.
+
 The key is read from ``STABILITY_API_KEY`` when a job starts; it is handed to the
 client and never kept here, put in a state or printed.
 """
@@ -53,6 +57,7 @@ from rhythm2set.live import (
     install_set_file,
     moves_in,
 )
+from rhythm2set.screen import library
 from rhythm2set.screen.link import LiveLink
 from rhythm2set.stability import API_BASE, KEY_VARIABLE, ApiError, Client
 
@@ -217,6 +222,8 @@ class Workshop:
             "live": self.link.state(folder, made_ids),
             "field": self._field(job is not None),
             "moves": self._moves(),
+            "library": [library.view(e) for e in library.entries(self.sets)],
+            "keep": library.KEEP,
         }
 
     def _moves(self) -> dict[str, dict[str, str]]:
@@ -436,6 +443,65 @@ class Workshop:
         except LiveError as problem:
             raise Refused(str(problem), 409) from None
 
+    def open_set(self, set_id: Any) -> str:
+        """Make a set of the library the open set again (#27); no API call. The set that
+        was open goes back into the library. With Live: stop it at the start as Reset
+        does, set its tempo to the set's and send the six clips. The line for the page."""
+        with self._lock:
+            self._idle()
+            entry = self._listed(set_id)
+            if entry.open:
+                raise Refused("that set is already open")
+        stopped: str | None = None
+        if self.link.on:
+            try:
+                stopped = self.link.reset()
+            except LiveError:
+                pass  # the sends below say that Live does not answer
+        with self._lock:
+            self._idle()
+            entry = self._listed(set_id)
+            if entry.open:
+                raise Refused("that set is already open")
+            aside = self._aside()
+            had = self.folder.exists()
+            try:
+                if had:
+                    self.folder.replace(aside)
+                entry.folder.replace(self.folder)
+            except OSError as problem:
+                if had and aside.exists() and not self.folder.exists():
+                    aside.replace(self.folder)
+                raise Refused(f"could not open the set: {problem}", 500) from None
+            self._error = None
+            try:
+                library.used(self.folder)
+                library.tidy(self.sets)
+            except OSError as problem:
+                self._error = f"the library could not be tidied: {problem}"
+            self._set_file(entry.bpm)
+        line = f"opened {library.short(entry.description)} at {entry.bpm:g} bpm"
+        if self.link.on:
+            self._follow(entry.bpm)
+            self.link.send_all(self.folder, CLIP_IDS, entry.bpm)
+            if stopped is not None:
+                line += f"; {stopped}: press Play"
+        self.link.note(line)
+        return line
+
+    def pin_set(self, set_id: Any, pinned: Any) -> None:
+        """Pin a set of the library, or unpin it (#27); a pinned set is never put away."""
+        if not isinstance(pinned, bool):
+            raise Refused("pinned must be true or false")
+        with self._lock:
+            library.pin(self._listed(set_id), pinned)
+
+    def _listed(self, set_id: Any) -> library.Entry:
+        found = library.find(self.sets, set_id)
+        if found is None:
+            raise Refused("there is no such set in the library; nothing was changed", 404)
+        return found
+
     def wait(self, seconds: float = 10.0) -> None:
         """Wait for the running job, if any (for tests and for closing)."""
         thread = self._thread
@@ -536,6 +602,8 @@ class Workshop:
                         if self.folder.exists():
                             self.folder.replace(self._aside())
                         job.folder.replace(self.folder)
+                        library.used(self.folder)
+                        library.tidy(self.sets)
                     elif job.folder.exists():
                         job.folder.replace(self._aside("unfinished"))
             except OSError as problem:

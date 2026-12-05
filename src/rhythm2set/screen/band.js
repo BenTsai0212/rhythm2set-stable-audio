@@ -148,6 +148,7 @@
 
   function draw() {
     if (!state) { return; }
+    drawLibrary();
     var job = state.job;
     var busy = job !== null;
     if (picked && state.clips[picked].state !== "ready" && !(busy && job.clips.indexOf(picked) >= 0)) { picked = null; }
@@ -299,5 +300,97 @@
   $("bandreset").addEventListener("click", function () {
     ask("/set/reset", {}).then(function (done) { if (done && state.live.note) { say(state.live.note); } });
   });
+
+  /* The LIBRARY tab (#27). Its button sits among the toolkit's tabs, whose script
+     runs first on every click and key: here the library page is shown over them or
+     hidden again. */
+  var TOOLKIT_PAGES = ["play", "pads", "live"];
+  var shown = null; /* the set whose whole description is shown */
+  function library(on) {
+    $("page-library").hidden = !on;
+    if (on) { TOOLKIT_PAGES.forEach(function (name) { $("page-" + name).hidden = true; }); }
+    document.querySelectorAll(".tabs button").forEach(function (b) {
+      var mine = b.getAttribute("data-page") === "library";
+      if (on || mine) { b.setAttribute("aria-selected", on && mine ? "true" : "false"); }
+    });
+    if (on) { redraw(); }
+  }
+  document.querySelectorAll(".tabs button").forEach(function (b) {
+    b.addEventListener("click", function () { library(b.getAttribute("data-page") === "library"); });
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.altKey || event.ctrlKey || event.metaKey) { return; }
+    if (event.key === "4") { library(true); }
+    else if (["1", "2", "3"].indexOf(event.key) >= 0) { library(false); }
+  });
+  function ago(text) {
+    var when = new Date(text);
+    var minutes = Math.round((Date.now() - when.getTime()) / 60000);
+    if (!isFinite(minutes)) { return ""; }
+    if (minutes < 1) { return "just now"; }
+    if (minutes < 60) { return minutes + " min ago"; }
+    if (minutes < 24 * 60) { return Math.round(minutes / 60) + " h ago"; }
+    return when.toLocaleDateString();
+  }
+  function row(set, busy) {
+    var box = el("div", "librow" + (set.open ? " open" : "") + (shown === set.id ? " shown" : ""));
+    box.setAttribute("role", "listitem");
+    var line = el("div", "libline");
+    var name = el("button", "libname");
+    name.type = "button";
+    name.title = set.description;
+    name.setAttribute("aria-expanded", shown === set.id ? "true" : "false");
+    name.addEventListener("click", function () { shown = shown === set.id ? null : set.id; redraw(); });
+    name.appendChild(el("i", "tri"));
+    name.appendChild(el("span", null, set.name));
+    line.appendChild(name);
+    line.appendChild(el("span", "libbpm", set.bpm + " bpm"));
+    var used = el("span", "libused", ago(set.used));
+    used.title = "last used " + new Date(set.used).toLocaleString();
+    line.appendChild(used);
+    var pin = button(set.pinned ? "pinned" : "pin", (set.pinned ? "Unpin " : "Pin ") + set.name, function () {
+      ask("/set/pin", { set: set.id, pinned: !set.pinned });
+    }, set.pinned);
+    pin.classList.add("libpin");
+    pin.setAttribute("aria-pressed", set.pinned ? "true" : "false");
+    pin.title = set.pinned ? "Pinned: never put away" : "Pin: never put away";
+    line.appendChild(pin);
+    if (set.open) {
+      line.appendChild(el("span", "libtag", "open"));
+    } else {
+      var open = button("Open", "Open " + set.name, function () { openSet(set); });
+      open.classList.add("libopen");
+      open.disabled = busy;
+      open.title = busy ? "a set is being made; wait until it is done" : "Open this set again (no generation)";
+      line.appendChild(open);
+    }
+    box.appendChild(line);
+    if (shown === set.id) {
+      box.appendChild(el("div", "libmore", set.description + " · " + set.bars + " bars · " + set.bpm + " bpm"));
+    }
+    return box;
+  }
+  function openSet(set) {
+    if (!state || state.job) { return; }
+    ask("/set/open", { set: set.id }).then(function (done) {
+      if (!done) { return; }
+      $("bandwords").value = state.description; /* Continue and New set follow the open set */
+      picked = null;
+      if (playing) { audio.pause(); playing = null; }
+      if (state.live.note) { say(state.live.note); }
+    });
+  }
+  function drawLibrary() {
+    var sets = state.library || [];
+    var busy = state.job !== null;
+    var rows = sets.map(function (set) { return row(set, busy); });
+    if (rows.length === 0) { rows = [el("p", "note", "No sets yet: describe the music on the Play page and generate.")]; }
+    $("librows").replaceChildren.apply($("librows"), rows);
+    $("libkeep").textContent = "the open set, pinned sets and the " + state.keep + " last used are kept · older ones move to old/";
+    var note = $("libnote");
+    var own = message && message.until > Date.now() ? message.text : null;
+    note.textContent = own || state.error || "";
+    note.classList.toggle("err", !!(own || state.error) && own !== (state.live && state.live.note));
+  }
   load();
 })();
