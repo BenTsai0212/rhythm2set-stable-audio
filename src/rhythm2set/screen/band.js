@@ -26,6 +26,7 @@
   var picked = null;
   var playing = null;
   var message = null;
+  var padSeen = null; /* the last press of pad 15 or 16 already shown (#28) */
   var typed = false; /* the tempo field keeps what was typed until the next set (#17) */
   var audio = new Audio();
   audio.addEventListener("ended", function () { playing = null; redraw(); });
@@ -50,11 +51,20 @@
       return response.json().then(function (found) {
         if (!response.ok) { say(found.error || "refused"); return false; }
         state = found;
+        heardPad();
         redraw();
         poll(true);
         return true;
       }, function () { say("refused"); return false; });
     }, function () { say("the screen does not answer"); return false; });
+  }
+  /* Pads 15 and 16 press Play and Reset on the screen's server (#28); a press the page
+     has not shown yet is said here, as a button's answer is. */
+  function heardPad() {
+    var pad = state && state.pad;
+    var n = pad ? pad.n : 0;
+    if (padSeen !== null && n > padSeen && pad) { say(pad.text); }
+    padSeen = n;
   }
   var timer = null;
   function poll(soon) {
@@ -66,7 +76,7 @@
     fetch("/set/state", { headers: { "X-Screen-Token": TOKEN } }).then(function (response) {
       return response.ok ? response.json() : null;
     }).then(function (found) {
-      if (found) { state = found; redraw(); }
+      if (found) { state = found; heardPad(); redraw(); }
     }).catch(function () { /* the next poll tries again */ }).then(function () { poll(false); });
   }
 
@@ -87,6 +97,10 @@
     if (!state || state.clips[id].state !== "ready") { return; }
     if (!state.live.on) { say("Live is off: start the screen with --live-track"); return; }
     ask("/set/fire", { clip: id });
+  }
+  function padOf(name) {
+    var pad = state.pads && state.pads[name];
+    return pad ? " (pad " + pad + ")" : "";
   }
   function liveLine(live) {
     if (!live.on) { return { text: "Live off · add --live-track", err: false }; }
@@ -209,7 +223,8 @@
     ["bandplay", "bandreset"].forEach(function (id) {
       $(id).disabled = !state.live.on;
       $(id).title = !state.live.on ? "Live is off: start the screen with --live-track" :
-        id === "bandplay" ? "Start Live at Home verse" : "Stop Live and return to the start";
+        (id === "bandplay" ? "Start Live at Home verse" : "Stop Live and return to the start") +
+        padOf(id === "bandplay" ? "play" : "reset");
     });
     var missing = Object.keys(state.live.clips || {}).filter(function (k) { return !state.live.clips[k]; });
     $("bandsend").hidden = !state.live.on || busy || state.live.sending || missing.length === 0;

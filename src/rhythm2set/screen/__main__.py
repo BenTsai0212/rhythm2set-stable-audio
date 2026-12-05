@@ -3,7 +3,8 @@
 Real generation reads `STABILITY_API_KEY` and costs credits; it is run by a person with
 their own key. Without the key the page opens and shows the clips already made.
 With ``--live-track`` the page drives Live through the ableton-mcp Remote Script (#14);
-without it nothing is sent to Live.
+without it nothing is sent to Live. With a track, pads 15 and 16 of the MPC press Play
+and Reset (#28; ``--play-pad``, ``--reset-pad``, 0 for none).
 """
 
 import argparse
@@ -24,6 +25,7 @@ from rhythm2set.live import (
     driving_move,
 )
 from rhythm2set.screen.link import LiveLink
+from rhythm2set.screen.pads import DEFAULT_PLAY_PAD, DEFAULT_RESET_PAD, pad_option
 from rhythm2set.screen.server import SetScreen
 from rhythm2set.screen.workshop import CURRENT, Workshop
 
@@ -72,7 +74,25 @@ def main(argv: Sequence[str] | None = None, stop: threading.Event | None = None)
         help=f"the move a new set's set file leads to DRIVING with (default "
         f"{DEFAULT_DRIVING_MOVE}; one of {', '.join(DRIVING_MOVES)})",
     )
+    parser.add_argument(
+        "--play-pad",
+        type=pad_option,
+        default=DEFAULT_PLAY_PAD,
+        metavar="PAD",
+        help=f"the pad that presses Play when Live is on (default {DEFAULT_PLAY_PAD}; "
+        "15, 16 or 0 for none)",
+    )
+    parser.add_argument(
+        "--reset-pad",
+        type=pad_option,
+        default=DEFAULT_RESET_PAD,
+        metavar="PAD",
+        help=f"the pad that presses Reset when Live is on (default {DEFAULT_RESET_PAD}; "
+        "15, 16 or 0 for none)",
+    )
     args = parser.parse_args(argv)
+    if args.play_pad != 0 and args.play_pad == args.reset_pad:
+        parser.error(f"pad {args.play_pad} cannot be both --play-pad and --reset-pad")
     args.sets = args.sets.resolve()
     try:
         driving_move(args.driving_move)
@@ -84,7 +104,13 @@ def main(argv: Sequence[str] | None = None, stop: threading.Event | None = None)
         args.sets, args.bpm, args.bars, link=link, data=args.data, move=args.driving_move
     )
     screen = SetScreen(
-        workshop, args.port, args.engine_port, args.reply_port, choose=args.engine_set
+        workshop,
+        args.port,
+        args.engine_port,
+        args.reply_port,
+        choose=args.engine_set,
+        play_pad=args.play_pad,
+        reset_pad=args.reset_pad,
     )
     try:
         screen.start()
@@ -94,6 +120,9 @@ def main(argv: Sequence[str] | None = None, stop: threading.Event | None = None)
     print(f"screen: {screen.url} (set folder {workshop.folder}; Ctrl-C to stop)", flush=True)
     if link.on:
         print(f"live: clips go to track {args.live_track}", flush=True)
+        buttons = [f"pad {pad} is {name}" for name, pad in screen.pads.pads.items() if pad]
+        if buttons:
+            print(f"pads: {', '.join(buttons)}", flush=True)
     else:
         print("live: off; add --live-track <index or name> to send clips to Live", flush=True)
     if not args.no_browser:
