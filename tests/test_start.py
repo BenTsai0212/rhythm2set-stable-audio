@@ -55,6 +55,37 @@ def test_taken_ports_are_named() -> None:
     assert [p for p, _, _ in start.PORTS] == [6450, 6451, 6452]
 
 
+def test_a_port_whose_listener_just_closed_is_free() -> None:
+    """After the screen stops, its page's connections stay in TIME_WAIT (#21)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            conn, _ = server.accept()
+            conn.close()
+            assert client.recv(1) == b""
+    ports = [(port, socket.SOCK_STREAM, "the screen's page")]
+    assert start.taken(ports) == []
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as again:
+        again.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        again.bind(("127.0.0.1", port))
+
+
+def test_a_port_with_a_live_listener_is_in_use() -> None:
+    for host in ("127.0.0.1", "0.0.0.0"):
+        for reuse in (False, True):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+                if reuse:
+                    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                server.bind((host, 0))
+                server.listen()
+                port = server.getsockname()[1]
+                ports = [(port, socket.SOCK_STREAM, "page")]
+                assert start.taken(ports) == [f"{port} (page)"], (host, reuse)
+
+
 def test_a_taken_port_starts_nothing(tmp_path: Path) -> None:
     out = io.StringIO()
     spawned: list[list[str]] = []
