@@ -7,3 +7,8 @@ tools/workflow/runner/.generated/
 tools/workflow/runner/PAUSE
 tools/workflow/denied-names.local.txt
 .runner-tmp/
+.venv/
+__pycache__/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/

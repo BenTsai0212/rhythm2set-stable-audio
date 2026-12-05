@@ -1,4 +1,3 @@
-# CI 佔位：新專案依 ADR 0001 的技術選型填寫步驟（安裝 → 型別檢查 → lint → 測試 → build）。
 # job 名稱固定為 checks，供分支保護或其他檢查引用。
 name: CI
 
@@ -12,13 +11,26 @@ permissions:
 
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: workflow 工具測試
+      - name: Workflow tool tests
         run: npm test --prefix tools/workflow
-      - name: 尚未設定專案檢查
-        run: echo "::warning::CI 尚未設定專案檢查，請依 ADR 0001 填寫 .github/workflows/ci.yml"
+      - uses: astral-sh/setup-uv@v6
+      - name: uv sync
+        run: uv sync --locked
+      - name: ruff check
+        run: uv run ruff check
+      - name: ruff format
+        run: uv run ruff format --check
+      - name: mypy
+        run: uv run mypy
+      - name: pytest
+        run: uv run pytest

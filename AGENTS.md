@@ -3,11 +3,10 @@
 給所有 coding agent（Claude Code、Codex 等）。本文件只描述 `main` 上實際存在的內容。
 
 ## 0. 專案設定
-<!-- 新專案初始化時改寫本節、第 2 節與第 3 節。 -->
-- Repo：`BenTsai0212/dev-workflow-template`（本 repo 即 template 本身）
-- 看板：GitHub Project #3「dev-workflow 範本看板」（https://github.com/users/BenTsai0212/projects/3）
-- 啟用模組：核心、雲端執行（試驗中，#104；見 `docs/workflow/modules.md`）、目標模式（試用中，#64 第 7 項；目標卡範本不複製到 `.github/ISSUE_TEMPLATE/`，因為本 repo 的 `.github/` 會帶入新專案，目標卡直接以範本內容建立 Epic；決策時段：每天 09:00 倫敦時間，含週末）；自動化（本機 runner，原啟用決定見 #20）不啟用：與雲端執行擇一（modules.md「雲端執行」）。改回時依 modules.md「雲端執行」的回退停用兩個排程任務，再把本行的雲端執行換回自動化
-- 流程語言：zh-TW（`zh-TW` 或 `en`；決定控制標題與 Issue、PR、commit 的語言，對照表見 `docs/workflow/headings.md`，#129）
+- Repo：`BenTsai0212/rhythm2set-stable-audio`（Rhythm2Set × Stable Audio 3：以 `mpc-iml-toolkit` 為基礎、用鼓走過一個 set 的編曲體驗，聲音由 Stable Audio 3 產生；由 `BenTsai0212/dev-workflow-template` 建立）
+- 看板：無
+- 啟用模組：核心、雲端執行（試驗中，見 `docs/workflow/modules.md`）。code agent 由決策中心以一個排程任務（`r2s-code-agent`）手動啟動，不依標籤事件觸發
+- 流程語言：en（`zh-TW` 或 `en`；決定控制標題與 Issue、PR、commit 的語言，對照表見 `docs/workflow/headings.md`，BenTsai0212/dev-workflow-template#129）
 - 憲法版本：v0.39（`docs/workflow/constitution.md`）
 - 決定者：@BenTsai0212（停止回報與 `plan-first` 時 @ 此帳號）
 
@@ -15,11 +14,13 @@
 你被指派的 Issue（驗收條件就是完成標準），以及 `docs/rfcs/` 的 RFC 0001 與 `docs/adr/README.md` 的 ADR 索引（已定的方向不要「改正」）。
 
 ## 2. 指令
-<!-- 依 ADR 0001 的技術選型填寫：安裝、開發、型別檢查、lint、測試、build。 -->
-本 repo 以文件與範本為主，驗證方式是核對內容、路徑、連結與 diff。各工具的參數與說明見 `tools/workflow/README.md`。
-- 測試：`npm test --prefix tools/workflow`（CI 的 `checks` job 也會執行）
+Python 3.12，以 uv 管理環境。CI 的 `checks` job 在 Ubuntu 與 macOS（`ubuntu-latest`、`macos-latest`）上各自依序執行下列前五項。各 workflow 工具的參數與說明見 `tools/workflow/README.md`。
+- workflow 工具測試：`npm test --prefix tools/workflow`
+- 安裝：`uv sync --locked`（`mpc-iml-toolkit` 從 git 安裝，固定在 `pyproject.toml` 寫的 commit；改相依套件後執行 `uv lock`，並 commit `uv.lock`）
+- lint 與格式：`uv run ruff check`、`uv run ruff format --check`（修正格式：`uv run ruff format`）
+- 型別檢查：`uv run mypy`（strict，檢查 `src/`）
+- 測試：`uv run pytest`
 - runner：`node tools/workflow/runner/agent-runner.mjs --dry-run`（試跑）、`--now`（由人執行一件；本 repo 未安裝排程）；見 `tools/workflow/runner/README.md`
-- 新 repo 的標籤與設定：`node tools/workflow/bootstrap-github.mjs --repo <owner/name> [--modules core,online,collab,automation,goal] [--board] [--ruleset] [--lang zh-TW|en] [--dry-run]`
 - 讀 Issue 與 PR：`node tools/workflow/read-trusted.mjs --issue N`／`--pr N`（只輸出可信身分的內容；見 `docs/workflow/agent-workflow.md` 第 0 步）
 - PR 描述檢查：`PR_BODY='Closes #1' PR_LABELS='[]' node tools/workflow/check-pr-body.mjs`
 - 貼出前的檢查：`node tools/workflow/check-post-body.mjs --issue N --kind <種類> <檔案>`（見 `docs/workflow/agent-workflow.md`「貼出 PR 描述與留言」）
@@ -29,6 +30,9 @@
 ## 3. 結構
 | 路徑 | 內容 |
 | --- | --- |
+| `src/rhythm2set/` | 本體（import 名稱 `rhythm2set`；套件名 `rhythm2set-stable-audio`） |
+| `tests/` | pytest 測試 |
+| `pyproject.toml`、`uv.lock`、`.python-version`、`LICENSE` | 套件設定（MIT）、ruff／mypy／pytest 設定、鎖定的相依套件（含固定 commit 的 `mpc-iml-toolkit`） |
 | `docs/workflow/` | 憲法與 workflow 手冊 |
 | `docs/rfcs/`、`docs/adr/` | 專案章程與決策紀錄 |
 | `tools/workflow/` | workflow 工具（Node，無相依套件；說明見該資料夾的 README） |
