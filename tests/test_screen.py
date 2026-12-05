@@ -16,8 +16,9 @@ from typing import Any
 
 import pytest
 from fake_api import KEY, FakeApi
+from mpc_iml.sets import read_set
 
-from rhythm2set import generate
+from rhythm2set import generate, live
 from rhythm2set.screen.link import LiveLink
 from rhythm2set.screen.server import SetScreen, page
 from rhythm2set.screen.workshop import Workshop
@@ -102,6 +103,7 @@ def open_page(
     retry_seconds: float = 0,
     link: LiveLink | None = None,
     data: Path | None = None,
+    move: str = "hats-16ths",
 ) -> tuple[Page, Callable[[], None]]:
     seeds = iter(range(1001, 9999))
     log = io.StringIO()
@@ -115,6 +117,7 @@ def open_page(
         out=log,
         link=link,
         data=data,
+        move=move,
     )
     screen = SetScreen(workshop, http_port=0, control_port=0, reply_port=0, tick=0.05)
     screen.start()
@@ -154,7 +157,7 @@ def test_page_keeps_the_toolkit_screen_and_replaces_the_band_block(web: Page) ->
     assert text.count('id="map"') == 1 and text.count('id="title"') == 1
     for colour in ("#d8c6a0", "#a394ff", "#56d3c2", "#ff8a65", "#ffb23e"):
         assert colour in text
-    for words in ("from your words", "play half-time", "four-on-the-floor", "GENERATING"):
+    for words in ("from your words", "state.moves", "GENERATING"):
         assert words in text
     for words in ("RETRYING", "Continue", "/set/continue"):
         assert words in text
@@ -168,6 +171,33 @@ def test_toolkit_routes_still_answer(web: Page) -> None:
     asked = web.request("POST", "/control", {"page": "pads", "control": "nope", "args": []})
     assert asked.status == 400
     assert web.screen.url.startswith("http://127.0.0.1:")
+
+
+def test_the_state_carries_the_captions_of_the_moves(web: Page) -> None:
+    assert web.state()["moves"] == {
+        "laid-back": {"move": "half-time", "caption": "play half-time"},
+        "driving": {"move": "hats-16ths", "caption": "play 16th hats"},
+    }
+
+
+def test_a_new_set_writes_the_chosen_move_and_the_page_says_it(
+    api: FakeApi, tmp_path: Path
+) -> None:
+    data = tmp_path / "data"
+    web, close = open_page(api, tmp_path / "sets", data=data, move="double-time")
+    try:
+        assert web.state()["moves"]["driving"]["caption"] == "play double-time"
+        made_set(web)
+        found = read_set(data / "sets" / "rhythm2set.json")
+        assert found.variants[2].move == "double-time"
+        # the caption follows the set file the engine reads, even one written otherwise
+        (data / "sets" / "rhythm2set.json").write_text(live.set_file_text(88, "four-on-the-floor"))
+        assert web.state()["moves"]["driving"] == {
+            "move": "four-on-the-floor",
+            "caption": "play four-on-the-floor",
+        }
+    finally:
+        close()
 
 
 # --- making a set -----------------------------------------------------------------------

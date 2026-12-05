@@ -3,14 +3,14 @@
   "format_version": 1,
   "name": "rhythm2set",
   "title": "Rhythm2Set",
-  "description": "The six clips of a generated set: a verse and a chorus at home, laid back in half-time, and driving with four on the floor.",
+  "description": "The six clips of a generated set: a verse and a chorus at home, laid back in half-time, and driving with 16th hats.",
   "tempo": 88,
   "channel": 16,
   "levels": ["verse", "chorus"],
   "variants": [
     {"name": "home", "title": "Home"},
     {"name": "laid-back", "title": "Laid back", "move": "half-time"},
-    {"name": "driving", "title": "Driving", "move": "four-on-the-floor"}
+    {"name": "driving", "title": "Driving", "move": "hats-16ths"}
   ],
   "starts": {
     "home": {"verse": 36, "chorus": 37},

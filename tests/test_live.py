@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from fake_live import FakeLive
+from mpc_iml.grooves.feel import MOVES
 from mpc_iml.sets import parse_set, read_set
 
 from rhythm2set import live
@@ -194,7 +195,7 @@ def test_the_set_file_is_valid_and_matches_the_rows(tmp_path: Path) -> None:
     assert [(v.name, v.move) for v in found.variants] == [
         ("home", None),
         ("laid-back", "half-time"),
-        ("driving", "four-on-the-floor"),
+        ("driving", "hats-16ths"),
     ]
     for clip_id, row in live.DEFAULT_ROWS.items():
         variant, _, level = clip_id.rpartition("-")
@@ -240,3 +241,44 @@ def test_set_file_with_a_tempo(tmp_path: Path) -> None:
     assert read_set(target).tempo == 101
     assert live.main(["set-file", "--data", str(tmp_path)], out=io.StringIO()) == 0
     assert read_set(target).tempo == 88
+
+
+def test_the_driving_moves_are_the_toolkits_but_laid_backs_and_varied() -> None:
+    assert set(live.DRIVING_MOVES) == set(MOVES) - {"half-time", "varied"}
+    assert set(live.CAPTIONS) == set(MOVES) - {"varied"}
+    assert live.CAPTIONS["hats-16ths"] == "play 16th hats"
+    assert live.CAPTIONS["half-time"] == "play half-time"
+
+
+@pytest.mark.parametrize("move", live.DRIVING_MOVES)
+def test_every_driving_move_makes_a_valid_set_file(tmp_path: Path, move: str) -> None:
+    out = io.StringIO()
+    code = live.main(["set-file", "--data", str(tmp_path), "--driving-move", move], out=out)
+    assert code == 0
+    found = read_set(tmp_path / "sets" / "rhythm2set.json")
+    assert [(v.name, v.move) for v in found.variants][1:] == [
+        ("laid-back", "half-time"),
+        ("driving", move),
+    ]
+    assert live.moves_in(tmp_path) == {"laid-back": "half-time", "driving": move}
+
+
+@pytest.mark.parametrize("bad", ["half-time", "varied", "swing", ""])
+def test_a_bad_driving_move_is_refused_before_anything_is_written(tmp_path: Path, bad: str) -> None:
+    err = io.StringIO()
+    code = live.main(["set-file", "--data", str(tmp_path), "--driving-move", bad], err=err)
+    assert code == 1 and not (tmp_path / "sets").exists()
+    lines = err.getvalue().splitlines()
+    assert len(lines) == 1 and "cannot lead to DRIVING" in lines[0]
+    assert ", ".join(live.DRIVING_MOVES) in lines[0]
+
+
+def test_an_older_set_file_with_another_move_is_rewritten(tmp_path: Path) -> None:
+    target = tmp_path / "sets" / "rhythm2set.json"
+    target.parent.mkdir()
+    older = live.set_file_text(96, "four-on-the-floor")
+    assert "driving with four on the floor." in older
+    target.write_text(older)
+    assert live.main(["set-file", "--data", str(tmp_path)], out=io.StringIO()) == 0
+    found = read_set(target)
+    assert found.variants[2].move == "hats-16ths" and found.tempo == 88

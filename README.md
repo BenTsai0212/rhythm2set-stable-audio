@@ -77,7 +77,7 @@ The clips go into Ableton Live as the scenes of one audio track, and the toolkit
 1. **The Remote Script.** Install the Remote Script of [ahujasid/ableton-mcp](https://github.com/ahujasid/ableton-mcp) (MIT) as its README describes, and select it as a Control Surface in Live's Settings > Link, Tempo & MIDI. It listens on `127.0.0.1:9877` and takes commands without a password, so the commands here only talk to a loopback address. Loading audio needs Live 12.0.5 or newer.
 2. **An audio track for the clips** and **six scenes**, one row for each clip from the top: `home-verse`, `home-chorus`, `laid-back-verse`, `laid-back-chorus`, `driving-verse`, `driving-chorus`.
 3. **A drum rack track** played from the MPC Sample, as in the toolkit's [play-set guide](https://github.com/BenTsai0212/mpc-iml-toolkit/blob/main/docs/play-set.md) (step 1).
-4. **The set file.** This package ships `rhythm2set.json`, a set file for `play-set` whose variants are `home`, `laid-back` (move `half-time`) and `driving` (move `four-on-the-floor`), each with a verse and a chorus. Copy it to the engine's data folder and check it:
+4. **The set file.** This package ships `rhythm2set.json`, a set file for `play-set` whose variants are `home`, `laid-back` (move `half-time`) and `driving` (move `hats-16ths` by default: three hat hits on odd 16th steps, kick and snare as at home), each with a verse and a chorus. Copy it to the engine's data folder and check it:
 
 ```bash
 uv run python -m rhythm2set.live set-file
@@ -87,7 +87,7 @@ uv run python -m rhythm2set.live set-file
 uv run python -m mpc_iml.sets check mpc-iml-data/sets/rhythm2set.json
 ```
 
-`set-file` writes `mpc-iml-data/sets/rhythm2set.json` (`--data <folder>` for another data folder, `--tempo <bpm>` for the tempo written in it, default 88). It does not replace a copy you have edited unless you add `--force`; a copy that differs only in its tempo is replaced.
+`set-file` writes `mpc-iml-data/sets/rhythm2set.json` (`--data <folder>` for another data folder, `--tempo <bpm>` for the tempo written in it, default 88; `--driving-move <move>` for the move that leads to `driving`: `double-time`, `four-on-the-floor`, `hats-16ths` (default), `hats-8ths`, `lighter` or `heavier`). It does not replace a copy you have edited unless you add `--force`; a copy that differs only in its tempo and its `driving` move is replaced. The page's DRIVING column says which move to play (`play 16th hats` by default).
 
 5. **Map the scenes to the notes** (channel 16), as in step 3 of the play-set guide, choosing the set `rhythm2set`:
 
@@ -126,7 +126,7 @@ uv run python -m rhythm2set.start --live-track Clips
 
 It checks that ports 6450, 6451 and 6452 are free (and stops, naming the ones in use, when they are not; connections the page left behind when the last run stopped do not count, so it can start again at once), writes the set file with the open set's tempo (an edited copy is left alone, with a warning), starts the engine (`python -m mpc_iml.engine mpc-iml-data --preset play-set --clock --takes mpc-iml-data/takes`), and starts the page with the sets folder as an absolute path (`sets` in the current folder by default), `--data mpc-iml-data`, the Live track and `--engine-set rhythm2set`, so the page asks the engine for the set `rhythm2set` once the engine answers. Ctrl-C stops both; when one of them stops by itself, the other is stopped too.
 
-Options: `--live-track <index or name>` (or the environment variable `RHYTHM2SET_LIVE_TRACK`; without either, the page starts with Live off), `--live-set <file.als>` (or `RHYTHM2SET_LIVE_SET`) to open a Live set first with macOS `open`, `--sets`, `--data`, `--takes` (default `<data>/takes`) and `--no-browser`. Nothing in the repo names your own paths: keep your Live set where you like and pass it, or set the variables in your shell profile. Real generation still needs `STABILITY_API_KEY` in the shell that runs the command.
+Options: `--live-track <index or name>` (or the environment variable `RHYTHM2SET_LIVE_TRACK`; without either, the page starts with Live off), `--live-set <file.als>` (or `RHYTHM2SET_LIVE_SET`) to open a Live set first with macOS `open`, `--driving-move <move>` (or `RHYTHM2SET_DRIVING_MOVE`; default `hats-16ths`, the same choices as `set-file`; a set file written with another move is rewritten), `--sets`, `--data`, `--takes` (default `<data>/takes`) and `--no-browser`. Nothing in the repo names your own paths: keep your Live set where you like and pass it, or set the variables in your shell profile. Real generation still needs `STABILITY_API_KEY` in the shell that runs the command.
 
 ## Run the checks
 

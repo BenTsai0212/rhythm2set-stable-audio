@@ -3,6 +3,7 @@
     uv run python -m rhythm2set.live check
     uv run python -m rhythm2set.live send <set folder> --track <index or name> [--set-tempo]
     uv run python -m rhythm2set.live set-file [--data mpc-iml-data] [--tempo <bpm>]
+        [--driving-move <move>]
 
 Live is reached through the Remote Script of ahujasid/ableton-mcp, which listens on
 TCP 127.0.0.1:9877: a request is one JSON object, the reply is one JSON object. The
@@ -33,6 +34,31 @@ CREATE_TIMEOUT = 60.0
 DEFAULT_ROWS: Mapping[str, int] = {clip_id: row for row, clip_id in enumerate(CLIP_IDS)}
 """The scene row of each clip, from the top; the notes of ``rhythm2set.json`` follow them."""
 SET_FILE = "rhythm2set.json"
+LAID_BACK_MOVE = "half-time"
+"""The move that leads to LAID BACK; it is not a choice for DRIVING."""
+DEFAULT_DRIVING_MOVE = "hats-16ths"
+"""The move that leads to DRIVING unless another is chosen (#23): only hats on 16ths."""
+CAPTIONS: Mapping[str, str] = {
+    "half-time": "play half-time",
+    "double-time": "play double-time",
+    "four-on-the-floor": "play four-on-the-floor",
+    "hats-16ths": "play 16th hats",
+    "hats-8ths": "play 8th hats",
+    "lighter": "play softer",
+    "heavier": "play harder",
+}
+"""What the page says under a column for the move that leads to it."""
+DRIVING_MOVES: tuple[str, ...] = tuple(m for m in CAPTIONS if m != LAID_BACK_MOVE)
+"""The toolkit's moves that can lead to DRIVING: not LAID BACK's and not ``varied``."""
+_DESCRIBED: Mapping[str, str] = {
+    "double-time": "double-time",
+    "four-on-the-floor": "four on the floor",
+    "hats-16ths": "16th hats",
+    "hats-8ths": "8th hats",
+    "lighter": "lighter playing",
+    "heavier": "heavier playing",
+}
+"""How the set file's description ends for each DRIVING move: ``driving with <...>.``"""
 
 
 class LiveError(Exception):
@@ -288,30 +314,78 @@ def check(host: str, port: int, out: TextIO) -> None:
 _TEMPO = re.compile(r'"tempo": [0-9.]+')
 
 
-def set_file_text(tempo: float | None = None) -> str:
-    """The packaged set file, with ``tempo`` (rounded to two decimals) when given."""
+def driving_move(value: str) -> str:
+    """``value`` when it is a move that can lead to DRIVING; otherwise one line naming
+    the choices (#23)."""
+    if value not in DRIVING_MOVES:
+        raise LiveError(
+            f"{value!r} cannot lead to DRIVING; choose one of: {', '.join(DRIVING_MOVES)}"
+        )
+    return value
+
+
+def set_file_text(tempo: float | None = None, move: str = DEFAULT_DRIVING_MOVE) -> str:
+    """The packaged set file, with ``tempo`` (rounded to two decimals) when given and
+    ``move`` leading to DRIVING."""
     text = resources.files("rhythm2set").joinpath(SET_FILE).read_text(encoding="utf-8")
+    if move != DEFAULT_DRIVING_MOVE:
+        driving_move(move)
+        text = text.replace(f'"move": "{DEFAULT_DRIVING_MOVE}"', f'"move": "{move}"', 1)
+        text = text.replace(
+            f"driving with {_DESCRIBED[DEFAULT_DRIVING_MOVE]}.",
+            f"driving with {_DESCRIBED[move]}.",
+            1,
+        )
     if tempo is None:
         return text
     return _TEMPO.sub(f'"tempo": {round(tempo, 2):g}', text, count=1)
 
 
 def _ours(text: str) -> bool:
-    """Whether ``text`` is the packaged set file, whatever its tempo."""
+    """Whether ``text`` is the packaged set file, whatever its tempo and DRIVING move."""
     try:
         found = json.loads(text)
     except ValueError:
         return False
-    packaged = json.loads(set_file_text())
-    return isinstance(found, dict) and {**found, "tempo": 0} == {**packaged, "tempo": 0}
+    if not isinstance(found, dict):
+        return False
+    for move in DRIVING_MOVES:
+        packaged = json.loads(set_file_text(move=move))
+        if {**found, "tempo": 0} == {**packaged, "tempo": 0}:
+            return True
+    return False
+
+
+def moves_in(data: Path | None, fallback: str = DEFAULT_DRIVING_MOVE) -> dict[str, str]:
+    """The moves that lead to LAID BACK and DRIVING in the set file in ``<data>/sets/``,
+    or ``half-time`` and ``fallback`` when there is no readable set file."""
+    moves = {"laid-back": LAID_BACK_MOVE, "driving": fallback}
+    if data is None:
+        return moves
+    try:
+        found = json.loads((data / "sets" / SET_FILE).read_text(encoding="utf-8"))
+        variants = found["variants"]
+        read = {v["name"]: v.get("move") for v in variants if isinstance(v, dict)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return moves
+    for name in moves:
+        move = read.get(name)
+        if isinstance(move, str) and move in CAPTIONS:
+            moves[name] = move
+    return moves
 
 
 def install_set_file(
-    data: Path, force: bool, out: TextIO | None = None, tempo: float | None = None
+    data: Path,
+    force: bool,
+    out: TextIO | None = None,
+    tempo: float | None = None,
+    move: str = DEFAULT_DRIVING_MOVE,
 ) -> Path:
     """Write the set file to ``<data>/sets/``. A copy that differs from the packaged one
-    in more than its tempo (one edited by hand) is only replaced with ``force``."""
-    text = set_file_text(tempo)
+    in more than its tempo and DRIVING move (one edited by hand) is only replaced with
+    ``force``."""
+    text = set_file_text(tempo, move)
     target = data / "sets" / SET_FILE
     if target.exists() and not force:
         current = target.read_text(encoding="utf-8")
@@ -370,6 +444,13 @@ def parser() -> argparse.ArgumentParser:
     set_file.add_argument("--data", type=Path, default=Path("mpc-iml-data"))
     set_file.add_argument("--force", action="store_true", help="replace a different file")
     set_file.add_argument("--tempo", type=float, help="the tempo written into the set file")
+    set_file.add_argument(
+        "--driving-move",
+        default=DEFAULT_DRIVING_MOVE,
+        metavar="MOVE",
+        help=f"the move that leads to DRIVING (default {DEFAULT_DRIVING_MOVE}; "
+        f"one of {', '.join(DRIVING_MOVES)})",
+    )
     return p
 
 
@@ -395,7 +476,8 @@ def main(
                 tempo=args.set_tempo,
             )
         else:
-            install_set_file(args.data, args.force, out, args.tempo)
+            move = driving_move(args.driving_move)
+            install_set_file(args.data, args.force, out, args.tempo, move)
     except LiveError as error:
         print(f"error: {error}", file=err)
         return 1

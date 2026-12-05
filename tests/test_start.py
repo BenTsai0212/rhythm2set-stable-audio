@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from mpc_iml.sets import read_set
 
-from rhythm2set import start
+from rhythm2set import live, start
 
 
 class FakeChild:
@@ -144,6 +144,8 @@ def test_starts_the_engine_and_the_screen_and_stops_both(
         "mpc-iml-data",
         "--engine-set",
         "rhythm2set",
+        "--driving-move",
+        "hats-16ths",
         "--live-track",
         "Clips",
     ]
@@ -169,7 +171,66 @@ def test_options_and_no_track(tmp_path: Path) -> None:
     assert "--live-track" not in screen and screen[-1] == "--no-browser"
     assert Path(screen[screen.index("--sets") + 1]).is_absolute()
     assert "add --live-track or set RHYTHM2SET_LIVE_TRACK" in out.getvalue()
-    assert read_set(tmp_path / "d" / "sets" / "rhythm2set.json").tempo == 88
+    found = read_set(tmp_path / "d" / "sets" / "rhythm2set.json")
+    assert found.tempo == 88 and found.variants[2].move == "hats-16ths"
+
+
+@pytest.mark.parametrize(
+    ("argv", "environ"),
+    [
+        (["--driving-move", "double-time"], {}),
+        ([], {"RHYTHM2SET_DRIVING_MOVE": "double-time"}),
+        (["--driving-move", "double-time"], {"RHYTHM2SET_DRIVING_MOVE": "heavier"}),
+    ],
+)
+def test_the_driving_move_can_be_chosen(
+    tmp_path: Path, argv: list[str], environ: dict[str, str]
+) -> None:
+    children: list[FakeChild] = []
+
+    def spawn(command: list[str]) -> FakeChild:
+        children.append(FakeChild(command, 0))
+        return children[-1]
+
+    args = ["--data", str(tmp_path / "d"), "--sets", str(tmp_path / "s"), *argv]
+    assert start.main(args, environ=environ, spawn=spawn, ports=[], out=io.StringIO()) == 0
+    found = read_set(tmp_path / "d" / "sets" / "rhythm2set.json")
+    assert found.variants[2].move == "double-time"
+    screen = children[1].argv
+    assert screen[screen.index("--driving-move") + 1] == "double-time"
+
+
+def test_an_older_set_file_is_rewritten_with_the_new_move(tmp_path: Path) -> None:
+    target = tmp_path / "d" / "sets" / "rhythm2set.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(live.set_file_text(88, "four-on-the-floor"))
+    args = ["--data", str(tmp_path / "d"), "--sets", str(tmp_path / "s")]
+    spawn = lambda argv: FakeChild(argv, 0)  # noqa: E731
+    assert start.main(args, environ={}, spawn=spawn, ports=[], out=io.StringIO()) == 0
+    assert read_set(target).variants[2].move == "hats-16ths"
+
+
+@pytest.mark.parametrize(
+    ("argv", "environ"),
+    [(["--driving-move", "half-time"], {}), ([], {"RHYTHM2SET_DRIVING_MOVE": "swing"})],
+)
+def test_a_bad_driving_move_starts_and_writes_nothing(
+    tmp_path: Path, argv: list[str], environ: dict[str, str]
+) -> None:
+    spawned: list[list[str]] = []
+    out = io.StringIO()
+    args = ["--data", str(tmp_path / "d"), *argv]
+    code = start.main(
+        args,
+        environ=environ,
+        spawn=lambda command: spawned.append(command) or FakeChild(command, 0),
+        ports=[],
+        out=out,
+    )
+    assert code == 2 and spawned == [] and not (tmp_path / "d").exists()
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 1 and "cannot lead to DRIVING" in lines[0]
+    assert "four-on-the-floor" in lines[0]
 
 
 def test_a_missing_live_set_starts_nothing(tmp_path: Path) -> None:

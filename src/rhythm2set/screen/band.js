@@ -5,8 +5,9 @@
   var TOKEN = document.querySelector('meta[name="screen-token"]').getAttribute("content");
   var COLS = [
     { id: "home", name: "Home", how: "from your words", c: "var(--b-home)" },
-    { id: "laid-back", name: "Laid back", how: "play half-time", c: "var(--b-laid)" },
-    { id: "driving", name: "Driving", how: "play four-on-the-floor", c: "var(--b-drive)" }
+    /* the captions of the moves come from /set/state (#23), as the set file has them */
+    { id: "laid-back", name: "Laid back", how: "", c: "var(--b-laid)" },
+    { id: "driving", name: "Driving", how: "", c: "var(--b-drive)" }
   ];
   var PARTS = ["verse", "chorus"];
   var MESSAGE_MS = 8000;
@@ -183,7 +184,8 @@
     COLS.forEach(function (col) {
       var head = el("div", "bandhead", col.name);
       head.style.setProperty("--c", col.c);
-      head.appendChild(el("small", null, col.how));
+      var move = state.moves && state.moves[col.id];
+      head.appendChild(el("small", null, move ? move.caption : col.how));
       cells.push(head);
     });
     PARTS.forEach(function (part) {

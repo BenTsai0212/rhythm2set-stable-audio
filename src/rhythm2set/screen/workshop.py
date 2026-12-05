@@ -45,7 +45,13 @@ from rhythm2set.generate import (
     previous,
     run,
 )
-from rhythm2set.live import LiveError, install_set_file
+from rhythm2set.live import (
+    CAPTIONS,
+    DEFAULT_DRIVING_MOVE,
+    LiveError,
+    install_set_file,
+    moves_in,
+)
 from rhythm2set.screen.link import LiveLink
 from rhythm2set.stability import API_BASE, KEY_VARIABLE, ApiError, Client
 
@@ -118,6 +124,7 @@ class Workshop:
         out: TextIO | None = None,
         link: LiveLink | None = None,
         data: Path | None = None,
+        move: str = DEFAULT_DRIVING_MOVE,
     ) -> None:
         self.sets = sets
         self.bpm = bpm
@@ -131,6 +138,8 @@ class Workshop:
         self.link = link or LiveLink(sets, None)
         self.data = data
         """The engine's data folder; a new set writes the set file there with its tempo."""
+        self.move = move
+        """The move that leads to DRIVING in the set file a new set writes (#23)."""
         self._lock = threading.Lock()
         self._job: Job | None = None
         self._thread: threading.Thread | None = None
@@ -206,7 +215,15 @@ class Workshop:
             "clips": clips,
             "live": self.link.state(folder, made_ids),
             "field": self._field(job is not None),
+            "moves": self._moves(),
         }
+
+    def _moves(self) -> dict[str, dict[str, str]]:
+        """The moves that lead to LAID BACK and DRIVING and the page's caption for each
+        (#23): from the set file in ``<data>/sets/`` when there is one, so the page says
+        what the engine reads; otherwise from the move this screen writes."""
+        found = moves_in(self.data, self.move)
+        return {name: {"move": m, "caption": CAPTIONS[m]} for name, m in found.items()}
 
     def _field(self, busy: bool) -> dict[str, Any]:
         """What the page's tempo field shows until something is typed in it (#17): Live's
@@ -265,7 +282,7 @@ class Workshop:
         if self.data is None:
             return
         try:
-            install_set_file(self.data, False, tempo=bpm)
+            install_set_file(self.data, False, tempo=bpm, move=self.move)
         except (LiveError, OSError) as problem:
             self.link.note(f"set file not written: {problem}")
 
