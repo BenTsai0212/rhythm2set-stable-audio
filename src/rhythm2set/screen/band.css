@@ -54,3 +54,26 @@
 .bandsend { flex: none; height: 2.2em; padding: 0 0.8em; color: var(--amber); }
 .bandplay { flex: none; display: flex; gap: 0.4em; margin-left: auto; }
 .bandplay .act { padding: 0.3em 0.7em; }
+/* The LIBRARY tab (rhythm2set #27): the sets made so far, most recently used first. */
+.page.librarypage { grid-template-columns: minmax(0, 1fr); }
+#library [hidden] { display: none !important; }
+#library .act:focus-visible, #library .libname:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.librows { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.4em; }
+.librow { flex: none; display: flex; flex-direction: column; gap: 0.2em; background: #131417; border: 1px solid #0b0b0d; border-radius: 0.3em; padding: 0.3em 0.4em 0.3em 0; box-shadow: inset 0 0.1em 0.3em rgba(0, 0, 0, 0.6); font-family: var(--mono); color: var(--text); }
+.librow.open { border-color: var(--amber); }
+.libline { display: flex; align-items: center; gap: 0.8em; min-width: 0; height: 2.1em; }
+.libname { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 0.5em; padding: 0 0.2em 0 0.7em; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; text-transform: uppercase; text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; }
+.libname span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.libname .tri { flex: none; width: 0.6em; height: 0.7em; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.librow.shown .libname .tri { transform: rotate(90deg); }
+.libbpm, .libused { flex: none; font-size: 0.86em; color: var(--dim); text-transform: uppercase; white-space: nowrap; }
+.libbpm { width: 6.5em; text-align: right; color: var(--amber); }
+.libused { width: 8em; }
+.libtag { flex: none; width: 6.5em; font-size: 0.8em; letter-spacing: 0.1em; text-align: center; text-transform: uppercase; color: var(--amber); }
+.librow .act { flex: none; height: 1.9em; padding: 0 0.7em; }
+.librow .act.on { color: var(--amber); }
+.librow .act.libpin { width: 6.6em; }
+.librow .act.libopen { width: 5.8em; }
+.libmore { padding: 0 0.7em 0.2em 1.9em; font-size: 0.86em; line-height: 1.4; color: var(--dim); overflow-wrap: anywhere; }
+.libnote { flex: none; min-height: 1.45em; }
+.libnote.err { color: var(--b-old, #ff8a65); }

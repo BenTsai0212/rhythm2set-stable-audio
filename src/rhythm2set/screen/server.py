@@ -7,6 +7,9 @@ Only two things change:
 - the page: the toolkit's band block is replaced by ``band.html``, with ``band.css`` added
   to its styles and ``band.js`` after its script. The toolkit's ``#map`` and ``#title``
   stay in the page, hidden, so its script runs unchanged.
+- a LIBRARY tab (#27): its button is added after the toolkit's Live tab and its page
+  after the toolkit's pages; ``band.js`` shows it and hides it. The toolkit's own tab
+  script runs unchanged (a click on LIBRARY leaves it showing PLAY underneath).
 - the routes under ``/set/``, answered here before the toolkit's handler.
 
 Every ``/set/`` route asks what the toolkit asks of ``/control``: the screen's own
@@ -20,7 +23,9 @@ Routes: ``GET /set/state`` (with ``field``, what the tempo field shows, #17);
 ``POST /set/previous`` ``{clip}``; ``POST /set/live`` (send every clip to Live again);
 ``POST /set/fire`` ``{clip}`` (launch the clip in Live); ``POST /set/play`` (start Live at
 the home verse, #24); ``POST /set/reset`` (stop Live at the start, #24; ``live.note`` says
-which way was used); ``GET /set/audio/<clip>``
+which way was used); ``POST /set/open`` ``{set}`` (open a set of the library again, #27);
+``POST /set/pin`` ``{set, pinned}`` (#27); the library is ``library`` in the state, and
+``set`` is an identifier from it, never a path; ``GET /set/audio/<clip>``
 (one of the six clip ids, never a path). The state also names the clip the engine is
 on (``playing``), read from the toolkit's view of the engine (#14).
 
@@ -52,6 +57,16 @@ TOOLKIT_BLOCK = (
     '      <div class="session" id="map"></div>\n'
     "    </div>\n"
 )
+# The toolkit's last tab and the end of its pages, after which the library is added.
+TOOLKIT_TAB = (
+    '      <button type="button" role="tab" data-page="live" aria-selected="false" '
+    'title="Live (3)">Live</button>\n'
+)
+TOOLKIT_PAGES_END = '   </div>\n  </div>\n  <div class="lane">\n'
+LIBRARY_TAB = (
+    '      <button type="button" role="tab" data-page="library" aria-selected="false" '
+    'title="Library (4)" id="librarytab">Library</button>\n'
+)
 _TOKEN_MARK = "__SCREEN_TOKEN__"
 _MOST_BYTES = 4096
 _RANGE = re.compile(r"bytes=(\d*)-(\d*)$")
@@ -64,12 +79,18 @@ def _part(name: str) -> str:
 def page() -> str:
     """The toolkit's page with the band block replaced (before the token is written in)."""
     text = toolkit.page().decode("utf-8")
-    if text.count(TOOLKIT_BLOCK) != 1 or text.count("</head>") != 1:
-        raise RuntimeError(
-            "the toolkit's page has changed: its band block was not found; "
-            "update rhythm2set.screen.server.TOOLKIT_BLOCK for the pinned toolkit"
-        )
+    for part in (TOOLKIT_BLOCK, TOOLKIT_TAB, TOOLKIT_PAGES_END, "</head>"):
+        if text.count(part) != 1:
+            raise RuntimeError(
+                "the toolkit's page has changed: a part replaced here was not found; "
+                "update rhythm2set.screen.server for the pinned toolkit"
+            )
     text = text.replace(TOOLKIT_BLOCK, _part("band.html"))
+    text = text.replace(TOOLKIT_TAB, TOOLKIT_TAB + LIBRARY_TAB)
+    text = text.replace(
+        TOOLKIT_PAGES_END,
+        "   </div>\n" + _part("library.html") + TOOLKIT_PAGES_END[len("   </div>\n") :],
+    )
     text = text.replace("</head>", f"<style>\n{_part('band.css')}</style>\n</head>")
     index = text.rindex("</body>")
     return text[:index] + f"<script>\n{_part('band.js')}</script>\n" + text[index:]
@@ -213,6 +234,10 @@ def _handler(screen: SetScreen) -> Callable[..., BaseHTTPRequestHandler]:
                     workshop.play()
                 elif path == "/set/reset":
                     workshop.reset()
+                elif path == "/set/open":
+                    workshop.open_set(asked.get("set"))
+                elif path == "/set/pin":
+                    workshop.pin_set(asked.get("set"), asked.get("pinned"))
                 else:
                     self._answer(404, {"error": "not found"})
                     return
