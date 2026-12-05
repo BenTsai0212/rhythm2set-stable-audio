@@ -1,0 +1,208 @@
+"use strict";
+/* The band block where a set is made (rhythm2set #6). It polls /set/state and asks the
+   /set/ routes with the screen's token; the toolkit's script above it runs unchanged. */
+(function () {
+  var TOKEN = document.querySelector('meta[name="screen-token"]').getAttribute("content");
+  var COLS = [
+    { id: "home", name: "Home", how: "from your words", c: "var(--b-home)" },
+    { id: "laid-back", name: "Laid back", how: "play half-time", c: "var(--b-laid)" },
+    { id: "driving", name: "Driving", how: "play four-on-the-floor", c: "var(--b-drive)" }
+  ];
+  var PARTS = ["verse", "chorus"];
+  var MESSAGE_MS = 8000;
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) { e.className = cls; }
+    if (text !== undefined && text !== null) { e.textContent = text; }
+    return e;
+  }
+  function colOf(id) { return COLS.filter(function (c) { return id.indexOf(c.id + "-") === 0; })[0]; }
+  function partOf(id) { return id.slice(id.lastIndexOf("-") + 1); }
+  function nameOf(id) { return colOf(id).name + " " + partOf(id); }
+
+  var state = null;
+  var picked = null;
+  var playing = null;
+  var message = null;
+  var audio = new Audio();
+  audio.addEventListener("ended", function () { playing = null; draw(); });
+  audio.addEventListener("error", function () { if (playing) { playing = null; say("this clip cannot be played"); } });
+
+  function say(text) {
+    message = { text: text, until: Date.now() + MESSAGE_MS };
+    draw();
+    setTimeout(draw, MESSAGE_MS + 10);
+  }
+  function ask(path, body) {
+    message = null;
+    return fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Screen-Token": TOKEN },
+      body: JSON.stringify(body || {})
+    }).then(function (response) {
+      return response.json().then(function (found) {
+        if (!response.ok) { say(found.error || "refused"); return; }
+        state = found;
+        draw();
+        poll(true);
+      }, function () { say("refused"); });
+    }, function () { say("the screen does not answer"); });
+  }
+  var timer = null;
+  function poll(soon) {
+    if (timer !== null) { clearTimeout(timer); }
+    timer = setTimeout(load, soon ? 300 : state && state.job ? 700 : 2000);
+  }
+  function load() {
+    timer = null;
+    fetch("/set/state", { headers: { "X-Screen-Token": TOKEN } }).then(function (response) {
+      return response.ok ? response.json() : null;
+    }).then(function (found) {
+      if (found) { state = found; draw(); }
+      poll(false);
+    }, function () { poll(false); });
+  }
+
+  function hear(id) {
+    if (playing === id) {
+      audio.pause();
+      playing = null;
+    } else {
+      playing = id;
+      audio.src = "/set/audio/" + id + "?token=" + encodeURIComponent(TOKEN) + "&v=" + state.clips[id].version;
+      audio.play().catch(function () { /* the error event says why */ });
+    }
+    draw();
+  }
+  function pick(id) {
+    picked = picked === id ? null : id;
+    if (picked) {
+      var clip = state.clips[picked];
+      $("editwords").value = clip.words || "";
+      $("editrange").value = String(Math.round(100 * (clip.strength || 0.75)));
+    }
+    draw();
+  }
+
+  function button(text, label, onClick, on) {
+    var b = el("button", "act" + (on ? " on" : ""), text);
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.addEventListener("click", onClick);
+    return b;
+  }
+  function cell(id) {
+    var clip = state.clips[id];
+    var part = partOf(id).toUpperCase();
+    var box = el("div", "clip bandclip " + clip.state);
+    if (clip.state === "ready" && clip.stale) { box.classList.add("stale"); }
+    if (picked === id) { box.classList.add("picked"); }
+    var name = el("button", "bname");
+    name.type = "button";
+    name.setAttribute("aria-label", nameOf(id));
+    name.title = nameOf(id);
+    name.appendChild(el("i", "tri"));
+    name.appendChild(el("span", null, clip.state === "generating" ? "GENERATING" : clip.state === "ready" ? part : part + " · empty"));
+    box.appendChild(name);
+    if (clip.state === "ready") {
+      box.appendChild(button(playing === id ? "stop" : "play", (playing === id ? "Stop " : "Play ") + nameOf(id) + " here", function () { hear(id); }, playing === id));
+      box.appendChild(button("edit", "Change " + nameOf(id), function () { pick(id); }, picked === id));
+    }
+    return box;
+  }
+
+  function draw() {
+    if (!state) { return; }
+    var job = state.job;
+    var busy = job !== null;
+    if (picked && state.clips[picked].state !== "ready" && !(busy && job.clips.indexOf(picked) >= 0)) { picked = null; }
+    if (playing && state.clips[playing].state !== "ready") { audio.pause(); playing = null; }
+
+    var words = $("bandwords");
+    if (!words.value && document.activeElement !== words && state.description) { words.value = state.description; }
+    var go = $("bandgo");
+    go.classList.toggle("busy", busy);
+    $("bandled").classList.toggle("on", busy || state.made > 0);
+    $("bandgotext").textContent = busy ? "Working" : state.made > 0 ? "New set" : "Generate";
+
+    $("band").classList.toggle("editing", picked !== null);
+    $("bandin").hidden = picked !== null;
+    $("bandedit").hidden = picked === null;
+    if (picked) {
+      var clip = state.clips[picked];
+      $("bandedit").style.setProperty("--c", colOf(picked).c);
+      $("editname").textContent = nameOf(picked);
+      $("editver").textContent = "version " + clip.version + " of " + clip.versions;
+      $("editback").disabled = busy || !clip.can_back;
+      $("editmake").disabled = busy;
+      $("editchg").hidden = !clip.has_strength;
+      $("editval").textContent = $("editrange").value;
+    }
+
+    var cells = [];
+    COLS.forEach(function (col) {
+      var head = el("div", "bandhead", col.name);
+      head.style.setProperty("--c", col.c);
+      head.appendChild(el("small", null, col.how));
+      cells.push(head);
+    });
+    PARTS.forEach(function (part) {
+      COLS.forEach(function (col) { cells.push(cell(col.id + "-" + part)); });
+    });
+    $("bandgrid").replaceChildren.apply($("bandgrid"), cells);
+
+    var info = $("bandinfo");
+    var own = message && message.until > Date.now() ? message.text : null;
+    var problem = own || state.error;
+    info.classList.toggle("err", !!problem);
+    info.textContent = problem || state.bars + " bars · " + state.bpm + " bpm · no drums · orange = out of date";
+    info.title = problem || "";
+
+    var remake = $("bandremake");
+    remake.hidden = busy || state.stale.length === 0;
+    remake.textContent = "Remake " + state.stale.length + " out of date";
+    var note = $("bandnote");
+    note.hidden = !remake.hidden;
+    var text, colour;
+    if (busy) {
+      text = job.done + " of " + job.of + " done";
+      colour = "var(--b-work)";
+    } else if (state.made === state.of) {
+      text = "ready";
+      colour = "var(--b-ok)";
+    } else if (state.made === 0) {
+      text = state.of + " clips · about 1 minute";
+      colour = "var(--b-work)";
+    } else {
+      text = state.made + " of " + state.of + " made";
+      colour = "var(--b-work)";
+    }
+    note.lastChild.textContent = text;
+    note.style.setProperty("--nc", colour);
+  }
+
+  $("bandgo").addEventListener("click", function () {
+    if (state && state.job) { return; }
+    ask("/set/new", { description: $("bandwords").value });
+  });
+  $("bandwords").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") { $("bandgo").click(); }
+    event.stopPropagation();
+  });
+  $("editwords").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") { $("editmake").click(); }
+    event.stopPropagation();
+  });
+  $("editrange").addEventListener("input", function () { $("editval").textContent = $("editrange").value; });
+  $("editmake").addEventListener("click", function () {
+    if (!picked) { return; }
+    var body = { clip: picked, words: $("editwords").value };
+    if (state.clips[picked].has_strength) { body.strength = Number($("editrange").value) / 100; }
+    ask("/set/again", body);
+  });
+  $("editback").addEventListener("click", function () { if (picked) { ask("/set/previous", { clip: picked }); } });
+  $("editdone").addEventListener("click", function () { picked = null; draw(); });
+  $("bandremake").addEventListener("click", function () { ask("/set/remake", {}); });
+  load();
+})();

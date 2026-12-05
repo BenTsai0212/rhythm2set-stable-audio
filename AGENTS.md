@@ -22,6 +22,8 @@ Python 3.12，以 uv 管理環境。CI 的 `checks` job 在 Ubuntu 與 macOS（`
 - 測試：`uv run pytest`
 - 產生 set：`uv run python -m rhythm2set.generate "<描述>" --out <資料夾>`（六個八小節的 clip：`home`、`laid-back`、`driving` 各一個 verse 與 chorus，以 Stable Audio 3 經 Stability AI API 產生；`--bpm`（預設 88）、`--bars`（預設 8）、`--only <clip>…`、`--words <clip>=<文字>`、`--strength <clip>=<0..1>`；`--plan` 只印出要送出的內容，不呼叫 API、不需要金鑰；紀錄寫在 `<資料夾>/set.json`（格式 `rhythm2set-set` 版本 1），重做的 clip 保留舊版本、由它產生的 clip 標記 `stale`；prompt 的用字在 `src/rhythm2set/words.py`；#3）。金鑰只從環境變數 `STABILITY_API_KEY` 讀取；實際產生會花 credit，由人以自己的金鑰執行，agent 與 CI 不執行（`--plan` 除外）；預設輸出資料夾 `sets/` 不 commit
 - 把 set 送進 Live：`uv run python -m rhythm2set.live check`（印出 Live 的 tempo 與 track，不改任何東西）、`send <set 資料夾> --track <編號或名稱>`（六個 clip 依序放進一個 audio track 的 row 0～5，已有 clip 先刪除，以 clip id 命名；`--only <clip>…`、`--scenes <clip>=<row>`、`--host`（只接受 loopback）、`--port`（預設 9877））；經 ahujasid/ableton-mcp 的 Remote Script（TCP `127.0.0.1:9877`）；由人開著 Live 執行，agent 與 CI 不執行（#5）。play-set 的 set 檔：`set-file [--data <資料夾>] [--force]` 把套件內的 `rhythm2set.json` 複製到 `<資料夾>/sets/`（預設 `mpc-iml-data`，不 commit）；Live 的一次性設定見 README
+- 回到上一個版本：`uv run python -m rhythm2set.previous <資料夾> <clip>`（不呼叫 API；目前的檔案留成 `<clip>.v<n>.wav`，由它產生的 clip 依規則標記 `stale`；#6）
+- play-set 畫面上做 set：`uv run python -m rhythm2set.screen --sets <資料夾>`（沿用已安裝 toolkit 的 `mpc_iml.screen`，只把「The band plays」區塊換成 `src/rhythm2set/screen/band.*`，另加 `/set/` 的路由，與 toolkit 一樣只開在 `127.0.0.1`、改變狀態的路由要 token；開啟中的 set 是 `<資料夾>/current`；`--bpm`、`--bars` 用於新 set；#6）。實際產生由人以自己的 `STABILITY_API_KEY` 執行，agent 與 CI 不執行、不開瀏覽器；測試以假的 API 經 HTTP 呼叫路由（`tests/test_screen.py`）
 - runner：`node tools/workflow/runner/agent-runner.mjs --dry-run`（試跑）、`--now`（由人執行一件；本 repo 未安裝排程）；見 `tools/workflow/runner/README.md`
 - 讀 Issue 與 PR：`node tools/workflow/read-trusted.mjs --issue N`／`--pr N`（只輸出可信身分的內容；見 `docs/workflow/agent-workflow.md` 第 0 步）
 - PR 描述檢查：`PR_BODY='Closes #1' PR_LABELS='[]' node tools/workflow/check-pr-body.mjs`
@@ -32,8 +34,8 @@ Python 3.12，以 uv 管理環境。CI 的 `checks` job 在 Ubuntu 與 macOS（`
 ## 3. 結構
 | 路徑 | 內容 |
 | --- | --- |
-| `src/rhythm2set/` | 本體（import 名稱 `rhythm2set`；套件名 `rhythm2set-stable-audio`）；`generate.py` 產生 set 的命令與 `set.json`、`stability.py` Stability AI 的 HTTP client（只用標準函式庫）、`words.py` prompt 的用字、`live.py` 把 clip 送進 Live 與安裝 set 檔、`rhythm2set.json` play-set 的 set 檔（套件資料） |
-| `tests/` | pytest 測試（`test_generate.py` 以本機的假 HTTP server 測試，不呼叫實際的 API；`test_live.py` 以本機的假 socket server 測試，不需要 Live） |
+| `src/rhythm2set/` | 本體（import 名稱 `rhythm2set`；套件名 `rhythm2set-stable-audio`）；`generate.py` 產生 set 的命令與 `set.json`、`previous.py` 回到上一個版本、`stability.py` Stability AI 的 HTTP client（只用標準函式庫）、`words.py` prompt 的用字、`live.py` 把 clip 送進 Live 與安裝 set 檔、`rhythm2set.json` play-set 的 set 檔（套件資料）；`screen/` play-set 畫面上做 set（`workshop.py` 一次一個產生工作、`server.py` 頁面與路由、`band.html`／`band.css`／`band.js` 換上的區塊） |
+| `tests/` | pytest 測試（`fake_api.py` 本機的假 Stability AI server，`conftest.py` 的 `api` fixture；`test_generate.py`、`test_screen.py` 不呼叫實際的 API；`test_live.py` 以本機的假 socket server 測試，不需要 Live） |
 | `pyproject.toml`、`uv.lock`、`.python-version`、`LICENSE` | 套件設定（MIT）、ruff／mypy／pytest 設定、鎖定的相依套件（含固定 commit 的 `mpc-iml-toolkit`） |
 | `docs/workflow/` | 憲法與 workflow 手冊 |
 | `docs/rfcs/`、`docs/adr/` | 專案章程與決策紀錄 |

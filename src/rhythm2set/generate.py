@@ -59,6 +59,7 @@ class PlannedClip:
     source: str | None
     strength: float | None
     duration: float
+    words: str = ""
 
 
 def duration_seconds(bars: int, bpm: float) -> float:
@@ -110,6 +111,7 @@ def plan(
             source=clip.source,
             strength=strengths.get(clip.id, clip.strength),
             duration=duration,
+            words=extra_words.get(clip.id, "").strip(),
         )
         for clip in CLIPS
         if clip.id in chosen
@@ -185,6 +187,25 @@ def check_timing(
         )
 
 
+def newest_version(entry: dict[str, Any]) -> int:
+    """The highest version of a clip made so far, current or earlier."""
+    versions = [int(entry["version"]), *(int(e["version"]) for e in entry.get("earlier", []))]
+    return max(versions)
+
+
+def _keep_current(folder: Path, clip_id: str, entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """Move the current file of a clip aside as ``<clip>.v<n>.wav``; the earlier list
+    with it added, in version order."""
+    current = folder / f"{clip_id}.wav"
+    kept_name = f"{clip_id}.v{entry['version']}.wav"
+    if current.exists():
+        current.replace(folder / kept_name)
+    summary = {key: value for key, value in entry.items() if key not in {"earlier", "stale"}}
+    summary["file"] = kept_name
+    earlier = [*entry.get("earlier", []), summary]
+    return sorted(earlier, key=lambda e: int(e["version"]))
+
+
 def store_clip(
     folder: Path, record: dict[str, Any], clip: PlannedClip, seed: int, audio: bytes
 ) -> int:
@@ -194,13 +215,8 @@ def store_clip(
     version = 1
     current = folder / f"{clip.id}.wav"
     if previous is not None:
-        version = int(previous["version"]) + 1
-        kept_name = f"{clip.id}.v{previous['version']}.wav"
-        if current.exists():
-            current.replace(folder / kept_name)
-        summary = {key: value for key, value in previous.items() if key not in {"earlier", "stale"}}
-        summary["file"] = kept_name
-        earlier = [*previous.get("earlier", []), summary]
+        version = newest_version(previous) + 1
+        earlier = _keep_current(folder, clip.id, previous)
     temporary = folder / f"{clip.id}.wav.tmp"
     temporary.write_bytes(audio)
     temporary.replace(current)
@@ -211,6 +227,7 @@ def store_clip(
         "prompt": clip.prompt,
         "seed": seed,
         "strength": clip.strength,
+        "words": clip.words,
         "source": clip.source,
         "source_version": source_version,
         "duration": clip.duration,
@@ -219,6 +236,34 @@ def store_clip(
         "earlier": earlier,
     }
     return version
+
+
+def previous(folder: Path, clip_id: str) -> int:
+    """Make the version just below the current one of ``clip_id`` current again.
+
+    Its file becomes ``<clip>.wav`` and the current one is kept as ``<clip>.v<n>.wav``;
+    every version keeps its number. The clips made from it are marked out of date when
+    they were made from another version. Returns the version now current.
+    """
+    if clip_id not in CLIP_IDS:
+        raise SetupError(f"unknown clip {clip_id!r}; clips: {', '.join(CLIP_IDS)}")
+    record = load_record(folder)
+    entry = record["clips"].get(clip_id)
+    if entry is None:
+        raise SetupError(f"{clip_id} has not been made in {folder}")
+    below = [e for e in entry.get("earlier", []) if int(e["version"]) < int(entry["version"])]
+    if not below:
+        raise SetupError(f"{clip_id} is at version {entry['version']}; there is no earlier one")
+    back = max(below, key=lambda e: int(e["version"]))
+    back_file = folder / str(back["file"])
+    if not back_file.exists():
+        raise SetupError(f"{back_file.name} is missing from {folder}")
+    earlier = [e for e in _keep_current(folder, clip_id, entry) if e is not back]
+    back_file.replace(folder / f"{clip_id}.wav")
+    restored = {**back, "file": f"{clip_id}.wav", "stale": False, "earlier": earlier}
+    record["clips"][clip_id] = restored
+    save_record(folder, record)
+    return int(back["version"])
 
 
 def run(
@@ -230,12 +275,17 @@ def run(
     client: Client,
     out: TextIO,
     choose_seed: Callable[[], int],
+    progress: Callable[[str, int | None], None] | None = None,
 ) -> None:
+    """Make ``clips`` in order. ``progress`` is told ``(clip, None)`` before a clip is
+    sent and ``(clip, version)`` once it is written."""
     folder.mkdir(parents=True, exist_ok=True)
     record = load_record(folder)
     record.update(description=description, bpm=bpm, bars=bars)
     for clip in clips:
         seed = choose_seed()
+        if progress is not None:
+            progress(clip.id, None)
         print(f"{clip.id}: generating (seed {seed})", file=out, flush=True)
         if clip.source is None:
             audio = client.text_to_audio(clip.prompt, clip.duration, seed)
@@ -246,6 +296,8 @@ def run(
         version = store_clip(folder, record, clip, seed, audio)
         save_record(folder, record)
         print(f"{clip.id}: version {version} written to {clip.id}.wav", file=out, flush=True)
+        if progress is not None:
+            progress(clip.id, version)
     stale = [key for key, entry in record["clips"].items() if entry.get("stale")]
     if stale:
         print(f"out of date (made from an older source): {', '.join(stale)}", file=out)

@@ -5,114 +5,14 @@ No test calls the real API.
 
 import io
 import json
-import threading
-from collections.abc import Iterator
-from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_api import KEY, FakeApi
 
 from rhythm2set import generate, words
 from rhythm2set.stability import Client
-
-KEY = "sk-test-SECRET-4f9a"
-
-
-@dataclass
-class Sent:
-    method: str
-    path: str
-    headers: dict[str, str]
-    fields: dict[str, str] = field(default_factory=dict)
-    files: dict[str, bytes] = field(default_factory=dict)
-
-
-def parse_multipart(content_type: str, body: bytes) -> tuple[dict[str, str], dict[str, bytes]]:
-    boundary = content_type.split("boundary=")[1].encode()
-    fields: dict[str, str] = {}
-    files: dict[str, bytes] = {}
-    for part in body.split(b"--" + boundary)[1:-1]:
-        head, _, data = part[2:].partition(b"\r\n\r\n")
-        data = data[:-2]
-        disposition = head.decode().split("\r\n")[0]
-        name = disposition.split('name="')[1].split('"')[0]
-        if "filename=" in disposition:
-            files[name] = data
-        else:
-            fields[name] = data.decode()
-    return fields, files
-
-
-class FakeApi:
-    """Plays submit (202 + id) then poll (202 once, then 200 with audio)."""
-
-    def __init__(self) -> None:
-        self.sent: list[Sent] = []
-        self.result_status = 200
-        self.echo_key_in_error = False
-        self._polls: dict[str, int] = {}
-        self._prompts: dict[str, str] = {}
-        api = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args: Any) -> None:
-                pass
-
-            def _answer(self, status: int, body: bytes) -> None:
-                self.send_response(status)
-                self.send_header("content-length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def do_POST(self) -> None:
-                length = int(self.headers["content-length"])
-                fields, files = parse_multipart(
-                    self.headers["content-type"], self.rfile.read(length)
-                )
-                api.sent.append(
-                    Sent(
-                        "POST",
-                        self.path,
-                        {k.lower(): v for k, v in self.headers.items()},
-                        fields,
-                        files,
-                    )
-                )
-                generation = f"gen-{len(api.sent)}"
-                api._prompts[generation] = fields["prompt"]
-                self._answer(202, json.dumps({"id": generation}).encode())
-
-            def do_GET(self) -> None:
-                api.sent.append(
-                    Sent("GET", self.path, {k.lower(): v for k, v in self.headers.items()})
-                )
-                generation = self.path.rsplit("/", 1)[1]
-                api._polls[generation] = api._polls.get(generation, 0) + 1
-                if api._polls[generation] == 1:
-                    self._answer(202, b'{"status": "in-progress"}')
-                elif api.result_status != 200:
-                    detail = self.headers["authorization"] if api.echo_key_in_error else "boom"
-                    self._answer(api.result_status, f'{{"errors": ["{detail}"]}}'.encode())
-                else:
-                    self._answer(200, b"RIFF" + api._prompts[generation].encode())
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
-
-    def posts(self) -> list[Sent]:
-        return [request for request in self.sent if request.method == "POST"]
-
-
-@pytest.fixture
-def api() -> Iterator[FakeApi]:
-    fake = FakeApi()
-    thread = threading.Thread(target=fake.server.serve_forever, args=(0.05,), daemon=True)
-    thread.start()
-    yield fake
-    fake.server.shutdown()
-    fake.server.server_close()
 
 
 def call(api: FakeApi, *args: str, use_env: bool = False) -> tuple[int, str, str]:
@@ -348,3 +248,29 @@ def test_key_is_absent_from_every_output(
     for text in (out, err, out2, err2):
         assert KEY not in text
     assert KEY.encode() not in all_written(folder)
+
+
+def test_previous_command(api: FakeApi, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from rhythm2set import previous
+
+    folder = tmp_path / "s"
+    assert call(api, "x", "--out", str(folder))[0] == 0
+    first = (folder / "laid-back-verse.wav").read_bytes()
+    assert previous.main([str(folder), "laid-back-verse"]) == 2
+    assert "no earlier one" in capsys.readouterr().err
+
+    args = ["--only", "laid-back-verse", "--words", "laid-back-verse=dusty"]
+    assert call(api, "x", "--out", str(folder), *args)[0] == 0
+    entry = record(folder)["clips"]["laid-back-verse"]
+    assert (entry["version"], entry["words"]) == (2, "dusty")
+    assert record(folder)["clips"]["laid-back-chorus"]["stale"] is True
+
+    assert previous.main([str(folder), "laid-back-verse"]) == 0
+    assert "version 1 is current" in capsys.readouterr().out
+    data = record(folder)
+    entry = data["clips"]["laid-back-verse"]
+    assert (entry["version"], entry["words"], entry["file"]) == (1, "", "laid-back-verse.wav")
+    assert [e["version"] for e in entry["earlier"]] == [2]
+    assert entry["earlier"][0]["file"] == "laid-back-verse.v2.wav"
+    assert data["clips"]["laid-back-chorus"]["stale"] is False
+    assert (folder / "laid-back-verse.wav").read_bytes() == first

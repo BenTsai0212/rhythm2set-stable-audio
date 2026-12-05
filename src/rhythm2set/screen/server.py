@@ -1,0 +1,218 @@
+"""The play-set screen with "The band plays" made into the place where a set is made (#6).
+
+It reuses the toolkit's screen as installed (`mpc_iml.screen`): its `Screen` keeps the
+engine connection on ports 6450 and 6451 and serves `/events` and `/control` as before.
+Only two things change:
+
+- the page: the toolkit's band block is replaced by ``band.html``, with ``band.css`` added
+  to its styles and ``band.js`` after its script. The toolkit's ``#map`` and ``#title``
+  stay in the page, hidden, so its script runs unchanged.
+- the routes under ``/set/``, answered here before the toolkit's handler.
+
+Every ``/set/`` route asks what the toolkit asks of ``/control``: the screen's own
+``Host``, its own ``Origin`` when there is one, and the token it wrote into the page
+(the ``X-Screen-Token`` header; the audio route, fed to an ``<audio>`` element, takes it
+as ``?token=``). Only ``127.0.0.1`` is bound, as in the toolkit.
+
+Routes: ``GET /set/state``; ``POST /set/new`` ``{description}``; ``POST /set/again``
+``{clip, words, strength}``; ``POST /set/remake``; ``POST /set/previous`` ``{clip}``;
+``GET /set/audio/<clip>`` (one of the six clip ids, never a path).
+"""
+
+import hmac
+import json
+import re
+from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler
+from importlib import resources
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+from mpc_iml.screen import server as toolkit
+from mpc_iml.screen.server import TOKEN_HEADER, Screen
+
+from rhythm2set.generate import CLIP_IDS
+from rhythm2set.screen.workshop import Refused, Workshop
+
+# The band block of the toolkit's page, replaced as a whole.
+TOOLKIT_BLOCK = (
+    '    <div class="mod">\n'
+    '      <div class="modhead"><span class="lab">The band plays</span>'
+    '<div class="box sm"><span class="lab">Set</span><b id="title">-</b></div></div>\n'
+    '      <div class="session" id="map"></div>\n'
+    "    </div>\n"
+)
+_TOKEN_MARK = "__SCREEN_TOKEN__"
+_MOST_BYTES = 4096
+_RANGE = re.compile(r"bytes=(\d*)-(\d*)$")
+
+
+def _part(name: str) -> str:
+    return resources.files("rhythm2set.screen").joinpath(name).read_text(encoding="utf-8")
+
+
+def page() -> str:
+    """The toolkit's page with the band block replaced (before the token is written in)."""
+    text = toolkit.page().decode("utf-8")
+    if text.count(TOOLKIT_BLOCK) != 1 or text.count("</head>") != 1:
+        raise RuntimeError(
+            "the toolkit's page has changed: its band block was not found; "
+            "update rhythm2set.screen.server.TOOLKIT_BLOCK for the pinned toolkit"
+        )
+    text = text.replace(TOOLKIT_BLOCK, _part("band.html"))
+    text = text.replace("</head>", f"<style>\n{_part('band.css')}</style>\n</head>")
+    index = text.rindex("</body>")
+    return text[:index] + f"<script>\n{_part('band.js')}</script>\n" + text[index:]
+
+
+class SetScreen(Screen):
+    """The toolkit's `Screen` with the `/set/` routes and the new band block."""
+
+    def __init__(self, workshop: Workshop, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.workshop = workshop
+
+    def start(self) -> None:
+        super().start()
+        # The toolkit's server makes a new handler per request from this class; the
+        # page is not opened before `start` returns, so no request sees the old one.
+        assert self._http is not None
+        self._http.RequestHandlerClass = _handler(self)
+
+    def close(self) -> None:
+        super().close()
+        self.workshop.wait(0.5)
+
+
+def _handler(screen: SetScreen) -> Callable[..., BaseHTTPRequestHandler]:
+    body = page().replace(_TOKEN_MARK, screen.token).encode("utf-8")
+    base: Any = toolkit._handler(screen)
+    workshop = screen.workshop
+
+    class Handler(base):  # type: ignore[misc]
+        def _host_ok(self) -> bool:
+            if self.headers.get("Host") != screen.address:
+                return False
+            origin = self.headers.get("Origin")
+            return origin is None or origin == f"http://{screen.address}"
+
+        def _token_ok(self, token: str) -> bool:
+            return hmac.compare_digest(token.encode(), screen.token.encode())
+
+        def do_GET(self) -> None:
+            url = urlsplit(self.path)
+            if url.path == "/":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+            elif url.path == "/set/state":
+                if not (self._host_ok() and self._token_ok(self.headers.get(TOKEN_HEADER) or "")):
+                    self._answer(403, {"error": "refused: not the screen's own page"})
+                    return
+                self._answer(200, workshop.state())
+            elif url.path.startswith("/set/audio/"):
+                token = (parse_qs(url.query).get("token") or [""])[0]
+                if not (self._host_ok() and self._token_ok(token)):
+                    self._answer(403, {"error": "refused: not the screen's own page"})
+                    return
+                self._audio(url.path.removeprefix("/set/audio/"))
+            elif url.path.startswith("/set/"):
+                self._answer(405, {"error": "use POST"})
+            else:
+                super().do_GET()
+
+        def do_POST(self) -> None:
+            path = urlsplit(self.path).path
+            if not path.startswith("/set/"):
+                super().do_POST()
+                return
+            if not self._own():
+                self._answer(403, {"error": "refused: not the screen's own page"})
+                return
+            try:
+                asked = self._json()
+                if path == "/set/new":
+                    workshop.new_set(str(asked.get("description", "")))
+                elif path == "/set/again":
+                    workshop.again(
+                        str(asked.get("clip", "")),
+                        str(asked.get("words", "")),
+                        _strength(asked.get("strength")),
+                    )
+                elif path == "/set/remake":
+                    workshop.remake()
+                elif path == "/set/previous":
+                    workshop.back(str(asked.get("clip", "")))
+                else:
+                    self._answer(404, {"error": "not found"})
+                    return
+            except Refused as refused:
+                self._answer(refused.status, {"error": str(refused)})
+                return
+            self._answer(200, workshop.state())
+
+        def _json(self) -> dict[str, Any]:
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = -1
+            if length == 0:
+                return {}
+            if not 0 < length <= _MOST_BYTES:
+                raise Refused("expected a small JSON body")
+            try:
+                asked = json.loads(self.rfile.read(length))
+            except ValueError:
+                raise Refused("expected a JSON body") from None
+            if not isinstance(asked, dict):
+                raise Refused("expected a JSON object")
+            return asked
+
+        def _audio(self, clip_id: str) -> None:
+            path = workshop.audio(clip_id) if clip_id in CLIP_IDS else None
+            if path is None:
+                self._answer(404, {"error": "no such clip in the open set"})
+                return
+            data = path.read_bytes()
+            start, end = 0, len(data) - 1
+            asked = _RANGE.match(self.headers.get("Range") or "")
+            status = 200
+            if asked and data:
+                first, last = asked.groups()
+                if first:
+                    start = int(first)
+                    end = min(int(last), end) if last else end
+                elif last:
+                    start = max(len(data) - int(last), 0)
+                if start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{len(data)}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                status = 206
+            part = data[start : end + 1]
+            self.send_response(status)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(part)))
+            self.send_header("Cache-Control", "no-store")
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+            self.end_headers()
+            self.wfile.write(part)
+
+    return Handler
+
+
+def _strength(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise Refused("strength must be a number from 0.5 to 1")
+    if not 0.5 <= value <= 1:
+        raise Refused("strength must be from 0.5 to 1")
+    return float(value)

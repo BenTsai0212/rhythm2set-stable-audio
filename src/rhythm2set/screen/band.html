@@ -1,0 +1,30 @@
+    <div class="mod band" id="band">
+      <div class="modhead"><span class="lab">The band plays</span><div class="box sm"><span class="lab">Made by</span><b>Stable Audio 3</b></div></div>
+      <div hidden><b id="title">-</b><div id="map"></div></div>
+      <div class="bandin" id="bandin">
+        <label for="bandwords" class="lab">Describe</label>
+        <input id="bandwords" type="text" class="bandtext" autocomplete="off" spellcheck="false" placeholder="soulful boom bap, warm rhodes, late night">
+        <button type="button" class="act bandgo" id="bandgo"><i class="led" id="bandled"></i><span id="bandgotext">Generate</span></button>
+      </div>
+      <div class="bandedit" id="bandedit" hidden>
+        <div class="bandrow">
+          <span class="lab" id="editname"></span>
+          <span class="mono bandver" id="editver"></span>
+          <span class="grow"></span>
+          <button type="button" class="act" id="editback">Previous</button>
+          <button type="button" class="act" id="editdone">Done</button>
+        </div>
+        <div class="bandrow">
+          <label for="editwords" class="lab">Add words</label>
+          <input id="editwords" type="text" class="bandtext" autocomplete="off" spellcheck="false" placeholder="less busy, no horns">
+          <span class="bandchg" id="editchg"><label for="editrange" class="lab">Change</label><input id="editrange" type="range" min="50" max="100" step="1"><span class="mono" id="editval"></span></span>
+          <button type="button" class="act on" id="editmake">Make again</button>
+        </div>
+      </div>
+      <div class="bandgrid" id="bandgrid"></div>
+      <div class="bandfoot mono">
+        <span class="bandinfo" id="bandinfo"></span>
+        <button type="button" class="act bandremake" id="bandremake" hidden></button>
+        <span class="bandnote" id="bandnote"><i class="led"></i><span></span></span>
+      </div>
+    </div>
