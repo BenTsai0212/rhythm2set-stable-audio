@@ -2,6 +2,8 @@
 
 Real generation reads `STABILITY_API_KEY` and costs credits; it is run by a person with
 their own key. Without the key the page opens and shows the clips already made.
+With ``--live-track`` the page drives Live through the ableton-mcp Remote Script (#14);
+without it nothing is sent to Live.
 """
 
 import argparse
@@ -13,6 +15,8 @@ from pathlib import Path
 
 from mpc_iml.screen.server import CONTROL_PORT, HTTP_PORT, REPLY_PORT, PortTaken
 
+from rhythm2set.live import DEFAULT_HOST, DEFAULT_PORT, LiveError
+from rhythm2set.screen.link import LiveLink
 from rhythm2set.screen.server import SetScreen
 from rhythm2set.screen.workshop import CURRENT, Workshop
 
@@ -29,7 +33,9 @@ def main(argv: Sequence[str] | None = None, stop: threading.Event | None = None)
         default=Path("sets"),
         help=f"where set folders live (the open set is <sets>/{CURRENT})",
     )
-    parser.add_argument("--bpm", type=float, default=88, help="tempo of a new set")
+    parser.add_argument(
+        "--bpm", type=float, default=88, help="tempo of a new set when Live cannot be asked"
+    )
     parser.add_argument("--bars", type=int, default=8, help="bars of each clip of a new set")
     parser.add_argument("--port", type=int, default=HTTP_PORT, help="HTTP port of the page")
     parser.add_argument(
@@ -41,15 +47,37 @@ def main(argv: Sequence[str] | None = None, stop: threading.Event | None = None)
     parser.add_argument(
         "--no-browser", action="store_true", help="do not open the page in the browser"
     )
+    parser.add_argument(
+        "--live-track",
+        type=_track,
+        help="the audio track (index or name) the clips go to; without it nothing is sent",
+    )
+    parser.add_argument("--live-host", default=DEFAULT_HOST, help="a loopback address")
+    parser.add_argument("--live-port", type=int, default=DEFAULT_PORT)
+    parser.add_argument(
+        "--data", type=Path, help="the engine's data folder: a new set writes its set file there"
+    )
+    parser.add_argument("--engine-set", help="ask the engine for this set once it answers")
     args = parser.parse_args(argv)
-    workshop = Workshop(args.sets, args.bpm, args.bars)
-    screen = SetScreen(workshop, args.port, args.engine_port, args.reply_port)
+    try:
+        link = LiveLink(args.sets, args.live_track, args.live_host, args.live_port)
+    except LiveError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    workshop = Workshop(args.sets, args.bpm, args.bars, link=link, data=args.data)
+    screen = SetScreen(
+        workshop, args.port, args.engine_port, args.reply_port, choose=args.engine_set
+    )
     try:
         screen.start()
     except PortTaken as error:
         print(error, file=sys.stderr)
         return 2
     print(f"screen: {screen.url} (set folder {workshop.folder}; Ctrl-C to stop)", flush=True)
+    if link.on:
+        print(f"live: clips go to track {args.live_track}", flush=True)
+    else:
+        print("live: off; add --live-track <index or name> to send clips to Live", flush=True)
     if not args.no_browser:
         webbrowser.open(screen.url)
     try:
@@ -59,6 +87,10 @@ def main(argv: Sequence[str] | None = None, stop: threading.Event | None = None)
     finally:
         screen.close()
     return 0
+
+
+def _track(value: str) -> int | str:
+    return int(value) if value.isdigit() else value
 
 
 if __name__ == "__main__":

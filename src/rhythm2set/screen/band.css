@@ -45,3 +45,9 @@
 .bandremake { flex: none; height: 2.2em; padding: 0 0.8em; color: var(--b-old); }
 .bandnote { flex: none; display: flex; align-items: center; gap: 0.5em; white-space: nowrap; color: var(--nc, var(--b-work)); }
 .bandnote .led { background: var(--nc, var(--b-work)); box-shadow: 0 0 0.6em var(--nc, var(--b-work)); }
+.bandclip.at { background: var(--c); color: #14151d; border: 1px solid var(--c); box-shadow: 0 0 1.2em color-mix(in srgb, var(--c) 45%, transparent); }
+.bandclip.at .act { color: #14151d; }
+.bandclip .nolive { flex: none; width: 0.5em; height: 0.5em; border-radius: 50%; border: 1px solid var(--b-old); }
+.bandlive { flex: none; max-width: 40%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bandlive.err { color: var(--b-old); }
+.bandsend { flex: none; height: 2.2em; padding: 0 0.8em; color: var(--amber); }

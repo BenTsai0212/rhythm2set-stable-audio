@@ -6,87 +6,15 @@ No test needs Live.
 import io
 import json
 import socketserver
-import threading
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_live import FakeLive
 from mpc_iml.sets import parse_set, read_set
 
 from rhythm2set import live
 from rhythm2set.generate import CLIP_IDS
-
-
-class FakeLive:
-    """Answers the ableton-mcp commands from a small model of a Live set."""
-
-    def __init__(self) -> None:
-        self.tempo = 88.0
-        self.tracks: list[dict[str, Any]] = [
-            {"name": "Drums", "is_audio_track": False, "slots": [False] * 8},
-            {"name": "Clips", "is_audio_track": True, "slots": [False] * 8},
-        ]
-        self.commands: list[tuple[str, dict[str, Any]]] = []
-        self.refuse: dict[str, str] = {}
-        self.chunk = 0
-        """When above 0, each reply is sent in chunks of this many bytes."""
-        fake = self
-
-        class Handler(socketserver.BaseRequestHandler):
-            def handle(self) -> None:
-                buffer = b""
-                while True:
-                    data = self.request.recv(4096)
-                    if not data:
-                        return
-                    buffer += data
-                    try:
-                        message = json.loads(buffer.decode("utf-8"))
-                    except ValueError:
-                        continue
-                    buffer = b""
-                    reply = json.dumps(fake.answer(message["type"], message["params"])).encode()
-                    step = fake.chunk or len(reply)
-                    for start in range(0, len(reply), step):
-                        self.request.sendall(reply[start : start + step])
-
-        self.server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
-        self.server.daemon_threads = True
-        self.port = self.server.server_address[1]
-
-    def answer(self, command: str, params: dict[str, Any]) -> dict[str, Any]:
-        self.commands.append((command, params))
-        if command in self.refuse:
-            return {"status": "error", "message": self.refuse[command]}
-        result: Any = {}
-        if command == "get_session_info":
-            result = {"tempo": self.tempo, "track_count": len(self.tracks)}
-        elif command == "get_track_info":
-            track = self.tracks[params["track_index"]]
-            slots = [{"index": i, "has_clip": has} for i, has in enumerate(track["slots"])]
-            result = {
-                "name": track["name"],
-                "is_audio_track": track["is_audio_track"],
-                "clip_slots": slots,
-            }
-        elif command in ("create_audio_clip", "delete_clip"):
-            slots = self.tracks[params["track_index"]]["slots"]
-            slots[params["clip_index"]] = command == "create_audio_clip"
-        return {"status": "success", "result": result}
-
-    def changes(self) -> list[tuple[str, dict[str, Any]]]:
-        return [(c, p) for c, p in self.commands if not c.startswith("get_")]
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeLive]:
-    server = FakeLive()
-    thread = threading.Thread(target=server.server.serve_forever, daemon=True)
-    thread.start()
-    yield server
-    server.server.shutdown()
-    server.server.server_close()
 
 
 @pytest.fixture
@@ -264,3 +192,30 @@ def test_set_file_does_not_overwrite_an_edited_copy(tmp_path: Path) -> None:
     assert "add --force" in err.getvalue()
     assert live.main(["set-file", "--data", str(tmp_path), "--force"], out=io.StringIO()) == 0
     assert "roles" not in json.loads(target.read_text())
+
+
+def test_send_with_set_tempo(fake: FakeLive, folder: Path) -> None:
+    fake.tempo = 120.0
+    code, out, _ = run(fake, "send", str(folder), "--track", "1", "--only", "home-verse")
+    assert code == 0 and "--set-tempo sets it" in out
+    assert "set_tempo" not in [c for c, _ in fake.commands]
+    code, out, _ = run(
+        fake, "send", str(folder), "--track", "1", "--only", "home-verse", "--set-tempo"
+    )
+    assert code == 0
+    assert ("set_tempo", {"tempo": 88.0}) in fake.changes() and fake.tempo == 88.0
+    assert "Live's tempo set to 88 BPM (was 120)" in out
+    fake.commands.clear()
+    run(fake, "send", str(folder), "--track", "1", "--only", "home-verse", "--set-tempo")
+    assert "set_tempo" not in [c for c, _ in fake.commands]  # already the set's
+
+
+def test_set_file_with_a_tempo(tmp_path: Path) -> None:
+    target = tmp_path / "sets" / "rhythm2set.json"
+    assert live.main(["set-file", "--data", str(tmp_path), "--tempo", "92.456"]) == 0
+    assert read_set(target).tempo == 92.46
+    # a copy that differs only in its tempo is ours: replaced without --force
+    live.install_set_file(tmp_path, False, tempo=101)
+    assert read_set(target).tempo == 101
+    assert live.main(["set-file", "--data", str(tmp_path)], out=io.StringIO()) == 0
+    assert read_set(target).tempo == 88

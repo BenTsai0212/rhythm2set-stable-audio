@@ -1,0 +1,153 @@
+"""Tests for rhythm2set.start: its checks and what it starts, with fake processes.
+
+No test starts the engine, the screen or Live.
+"""
+
+import io
+import json
+import socket
+from pathlib import Path
+
+import pytest
+from mpc_iml.sets import read_set
+
+from rhythm2set import start
+
+
+class FakeChild:
+    def __init__(self, argv: list[str], runs: int) -> None:
+        self.argv = argv
+        self.runs = runs
+        self.stopped = False
+
+    def poll(self) -> int | None:
+        if self.stopped or self.runs <= 0:
+            return 0
+        self.runs -= 1
+        return None
+
+    def terminate(self) -> None:
+        self.stopped = True
+
+    def kill(self) -> None:
+        self.stopped = True
+
+    def wait(self, timeout: float | None = None) -> int:
+        return 0
+
+
+def free(kind: int) -> int:
+    with socket.socket(socket.AF_INET, kind) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def test_taken_ports_are_named() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.bind(("127.0.0.1", 0))
+        port = udp.getsockname()[1]
+        ports = [
+            (port, socket.SOCK_DGRAM, "control"),
+            (free(socket.SOCK_STREAM), socket.SOCK_STREAM, "page"),
+        ]
+        assert start.taken(ports) == [f"{port} (control)"]
+    assert start.taken(ports) == []
+    assert [p for p, _, _ in start.PORTS] == [6450, 6451, 6452]
+
+
+def test_a_taken_port_starts_nothing(tmp_path: Path) -> None:
+    out = io.StringIO()
+    spawned: list[list[str]] = []
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp:
+        tcp.bind(("127.0.0.1", 0))
+        tcp.listen()
+        port = tcp.getsockname()[1]
+        code = start.main(
+            ["--data", str(tmp_path / "data")],
+            environ={},
+            spawn=lambda argv: spawned.append(argv) or FakeChild(argv, 0),
+            ports=[(port, socket.SOCK_STREAM, "the screen's page")],
+            out=out,
+        )
+    assert code == 2 and spawned == []
+    assert f"in use: {port} (the screen's page)" in out.getvalue()
+    assert not (tmp_path / "data").exists()
+
+
+def test_starts_the_engine_and_the_screen_and_stops_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    current = tmp_path / "sets" / "current"
+    current.mkdir(parents=True)
+    record = {"format": "rhythm2set-set", "format_version": 1, "bpm": 91.5, "clips": {}}
+    (current / "set.json").write_text(json.dumps(record))
+    children: list[FakeChild] = []
+
+    def spawn(argv: list[str]) -> FakeChild:
+        children.append(FakeChild(argv, 2 if not children else 50))
+        return children[-1]
+
+    out = io.StringIO()
+    code = start.main(
+        [], environ={"RHYTHM2SET_LIVE_TRACK": "Clips"}, spawn=spawn, ports=[], out=out, tick=0
+    )
+    assert code == 0
+    engine, screen = (child.argv for child in children)
+    assert engine[1:] == [
+        "-m",
+        "mpc_iml.engine",
+        "mpc-iml-data",
+        "--preset",
+        "play-set",
+        "--clock",
+        "--takes",
+        str(Path("mpc-iml-data") / "takes"),
+    ]
+    assert screen[1:] == [
+        "-m",
+        "rhythm2set.screen",
+        "--sets",
+        "sets",
+        "--data",
+        "mpc-iml-data",
+        "--engine-set",
+        "rhythm2set",
+        "--live-track",
+        "Clips",
+    ]
+    assert all(child.stopped or child.runs <= 0 for child in children)
+    assert children[1].stopped  # the engine stopped, so the screen was stopped
+    assert read_set(tmp_path / "mpc-iml-data" / "sets" / "rhythm2set.json").tempo == 91.5
+    assert "one of them stopped" in out.getvalue()
+
+
+def test_options_and_no_track(tmp_path: Path) -> None:
+    children: list[FakeChild] = []
+
+    def spawn(argv: list[str]) -> FakeChild:
+        children.append(FakeChild(argv, 0))
+        return children[-1]
+
+    out = io.StringIO()
+    args = ["--data", str(tmp_path / "d"), "--sets", str(tmp_path / "s"), "--no-browser"]
+    args += ["--takes", str(tmp_path / "t")]
+    assert start.main(args, environ={}, spawn=spawn, ports=[], out=out, tick=0) == 0
+    engine, screen = (child.argv for child in children)
+    assert engine[-1] == str(tmp_path / "t")
+    assert "--live-track" not in screen and screen[-1] == "--no-browser"
+    assert "add --live-track or set RHYTHM2SET_LIVE_TRACK" in out.getvalue()
+    assert read_set(tmp_path / "d" / "sets" / "rhythm2set.json").tempo == 88
+
+
+def test_a_missing_live_set_starts_nothing(tmp_path: Path) -> None:
+    out = io.StringIO()
+    environ = {"RHYTHM2SET_LIVE_SET": str(tmp_path / "missing.als")}
+    code = start.main([], environ=environ, spawn=lambda argv: FakeChild(argv, 0), ports=[], out=out)
+    assert code == 2 and "no Live set at" in out.getvalue()
+
+
+def test_defaults_hold_no_personal_paths() -> None:
+    args = start.parser({}).parse_args([])
+    assert (args.sets, args.data, args.takes) == (Path("sets"), Path("mpc-iml-data"), None)
+    assert args.live_track is None and args.live_set is None

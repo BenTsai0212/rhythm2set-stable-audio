@@ -16,13 +16,19 @@ as ``?token=``). Only ``127.0.0.1`` is bound, as in the toolkit.
 
 Routes: ``GET /set/state``; ``POST /set/new`` ``{description}``; ``POST /set/again``
 ``{clip, words, strength}``; ``POST /set/continue``; ``POST /set/remake``;
-``POST /set/previous`` ``{clip}``; ``GET /set/audio/<clip>``
-(one of the six clip ids, never a path).
+``POST /set/previous`` ``{clip}``; ``POST /set/live`` (send every clip to Live again);
+``POST /set/fire`` ``{clip}`` (launch the clip in Live); ``GET /set/audio/<clip>``
+(one of the six clip ids, never a path). The state also names the clip the engine is
+on (``playing``), read from the toolkit's view of the engine (#14).
+
+With ``choose``, the screen asks the engine for that set once the engine knows it, as
+the Live page's set buttons do.
 """
 
 import hmac
 import json
 import re
+import threading
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler
 from importlib import resources
@@ -66,12 +72,40 @@ def page() -> str:
     return text[:index] + f"<script>\n{_part('band.js')}</script>\n" + text[index:]
 
 
+def playing(view: str) -> str | None:
+    """The clip the engine is on, from the toolkit's view (its map's ``at`` cell)."""
+    try:
+        found = json.loads(view) if view else None
+        board = found.get("map") if isinstance(found, dict) else None
+        if not isinstance(board, dict):
+            return None
+        names = [str(v.get("name")) for v in board.get("variants", [])]
+        for row in board.get("rows", []):
+            for name, cell in zip(names, row.get("cells", []), strict=False):
+                clip_id = f"{name}-{row.get('level')}"
+                if cell.get("state") == "at" and clip_id in CLIP_IDS:
+                    return clip_id
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return None
+
+
 class SetScreen(Screen):
     """The toolkit's `Screen` with the `/set/` routes and the new band block."""
 
-    def __init__(self, workshop: Workshop, *args: Any, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        workshop: Workshop,
+        *args: Any,
+        choose: str | None = None,
+        choose_every: float = 0.5,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self.workshop = workshop
+        self.choose = choose
+        self._choose_every = choose_every
+        self.chosen = threading.Event()
 
     def start(self) -> None:
         super().start()
@@ -79,10 +113,23 @@ class SetScreen(Screen):
         # page is not opened before `start` returns, so no request sees the old one.
         assert self._http is not None
         self._http.RequestHandlerClass = _handler(self)
+        if self.choose is not None:
+            threading.Thread(target=self._choose, daemon=True).start()
+
+    def _choose(self) -> None:
+        """Ask for the set once the engine has said it has it; once only."""
+        while not self.closed and not self.chosen.is_set():
+            try:
+                self.control("live", "set", [str(self.choose)])
+            except ValueError:
+                self.chosen.wait(self._choose_every)  # the engine has not said it has the set yet
+                continue
+            self.chosen.set()
 
     def close(self) -> None:
         super().close()
         self.workshop.wait(0.5)
+        self.workshop.link.wait(0.5)
 
 
 def _handler(screen: SetScreen) -> Callable[..., BaseHTTPRequestHandler]:
@@ -113,7 +160,9 @@ def _handler(screen: SetScreen) -> Callable[..., BaseHTTPRequestHandler]:
                 if not (self._host_ok() and self._token_ok(self.headers.get(TOKEN_HEADER) or "")):
                     self._answer(403, {"error": "refused: not the screen's own page"})
                     return
-                self._answer(200, workshop.state())
+                state = workshop.state()
+                state["playing"] = playing(screen.current()[1])
+                self._answer(200, state)
             elif url.path.startswith("/set/audio/"):
                 token = (parse_qs(url.query).get("token") or [""])[0]
                 if not (self._host_ok() and self._token_ok(token)):
@@ -149,13 +198,19 @@ def _handler(screen: SetScreen) -> Callable[..., BaseHTTPRequestHandler]:
                     workshop.remake()
                 elif path == "/set/previous":
                     workshop.back(str(asked.get("clip", "")))
+                elif path == "/set/live":
+                    workshop.send_to_live()
+                elif path == "/set/fire":
+                    workshop.fire(str(asked.get("clip", "")))
                 else:
                     self._answer(404, {"error": "not found"})
                     return
             except Refused as refused:
                 self._answer(refused.status, {"error": str(refused)})
                 return
-            self._answer(200, workshop.state())
+            state = workshop.state()
+            state["playing"] = playing(screen.current()[1])
+            self._answer(200, state)
 
         def _json(self) -> dict[str, Any]:
             try:
