@@ -25,6 +25,7 @@
   var picked = null;
   var playing = null;
   var message = null;
+  var typed = false; /* the tempo field keeps what was typed until the next set (#17) */
   var audio = new Audio();
   audio.addEventListener("ended", function () { playing = null; redraw(); });
   audio.addEventListener("error", function () { if (playing) { playing = null; say("this clip cannot be played"); } });
@@ -46,12 +47,13 @@
       body: JSON.stringify(body || {})
     }).then(function (response) {
       return response.json().then(function (found) {
-        if (!response.ok) { say(found.error || "refused"); return; }
+        if (!response.ok) { say(found.error || "refused"); return false; }
         state = found;
         redraw();
         poll(true);
-      }, function () { say("refused"); });
-    }, function () { say("the screen does not answer"); });
+        return true;
+      }, function () { say("refused"); return false; });
+    }, function () { say("the screen does not answer"); return false; });
   }
   var timer = null;
   function poll(soon) {
@@ -152,6 +154,12 @@
 
     var words = $("bandwords");
     if (!words.value && document.activeElement !== words && state.description) { words.value = state.description; }
+    var bpm = $("bandbpm");
+    var field = state.field;
+    if (field && !typed && !busy && document.activeElement !== bpm) {
+      bpm.value = String(field.bpm);
+      bpm.title = field.live ? "Live's tempo" : "the --bpm option (Live does not answer)";
+    }
     var go = $("bandgo");
     go.classList.toggle("busy", busy);
     $("bandled").classList.toggle("on", busy || state.made > 0);
@@ -228,9 +236,35 @@
     if (!state) { return; }
     $("bandgotext").textContent = state.job ? "Working" : continuing() ? "Continue" : state.made > 0 ? "New set" : "Generate";
   }
+  /* The same limits as the screen's, checked here so nothing is sent (#17). */
+  function tempoProblem(text) {
+    var f = state.field;
+    var range = "the tempo must be a number from " + f.lowest + " to " + f.highest + " BPM with at most two decimals";
+    if (!/^\d{1,3}(\.\d{1,2})?$/.test(text)) { return range; }
+    var bpm = Number(text);
+    if (bpm < f.lowest || bpm > f.highest) { return range; }
+    var seconds = f.bars * 240 / bpm;
+    var asked = Math.ceil(Math.round(seconds * 1e6) / 1e6);
+    if (asked < f.seconds[0] || asked > f.seconds[1]) {
+      return f.bars + " bars at " + bpm + " BPM last " + seconds.toFixed(1) + " s, but the API takes " +
+        f.seconds[0] + " to " + f.seconds[1] + " s: choose another tempo";
+    }
+    return null;
+  }
   $("bandgo").addEventListener("click", function () {
     if (!state || state.job) { return; }
-    if (continuing()) { ask("/set/continue", {}); } else { ask("/set/new", { description: $("bandwords").value }); }
+    if (continuing()) { ask("/set/continue", {}); return; }
+    var tempo = $("bandbpm").value.trim();
+    var problem = state.field ? tempoProblem(tempo) : null;
+    if (problem) { say(problem + "; nothing was sent"); return; }
+    var body = { description: $("bandwords").value };
+    if (state.field) { body.tempo = tempo; }
+    ask("/set/new", body).then(function (done) { if (done) { typed = false; } });
+  });
+  $("bandbpm").addEventListener("input", function () { typed = true; });
+  $("bandbpm").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") { $("bandgo").click(); }
+    event.stopPropagation();
   });
   $("bandwords").addEventListener("input", label);
   $("bandwords").addEventListener("keydown", function (event) {

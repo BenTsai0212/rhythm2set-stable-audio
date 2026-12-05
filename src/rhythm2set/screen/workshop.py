@@ -8,13 +8,17 @@ kept as ``<sets>/set-<time>``. A new set that fails before ``home-verse`` is kep
 
 With a link to Live (#14), a new set takes Live's tempo, each clip is sent to Live as
 soon as it is made or brought back with Previous, and a clip's name fires it in Live.
+A new set can instead be made at the tempo typed in the page (#17); Live's tempo is then
+set to it first. Continue, Make again and Remake keep the set's own tempo.
 
 The key is read from ``STABILITY_API_KEY`` when a job starts; it is handed to the
 client and never kept here, put in a state or printed.
 """
 
+import math
 import os
 import random
+import re
 import sys
 import threading
 from collections.abc import Callable, Mapping
@@ -23,14 +27,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
+from rhythm2set.audio import request_seconds
 from rhythm2set.generate import (
     CLIP_IDS,
     CLIPS,
     MAX_SEED,
+    MAX_SOURCE_SECONDS,
+    MIN_SOURCE_SECONDS,
     PlannedClip,
     SetupError,
     check_sources,
     check_timing,
+    duration_seconds,
     load_record,
     newest_version,
     plan,
@@ -44,6 +52,9 @@ from rhythm2set.stability import API_BASE, KEY_VARIABLE, ApiError, Client
 CURRENT = "current"
 NEW = "new"
 SOURCES = {clip.id: clip.source for clip in CLIPS}
+LOWEST_BPM = 20
+HIGHEST_BPM = 300
+_TEMPO = re.compile(r"\d{1,3}(\.\d{1,2})?")
 
 
 class Refused(Exception):
@@ -52,6 +63,30 @@ class Refused(Exception):
     def __init__(self, message: str, status: int = 400) -> None:
         super().__init__(message)
         self.status = status
+
+
+def page_tempo(value: Any) -> float:
+    """The tempo typed in the page (#17): 20 to 300 BPM with at most two decimals.
+
+    The page sends the text as typed; a JSON number is taken too."""
+    problem = (
+        f"the tempo must be a number from {LOWEST_BPM} to {HIGHEST_BPM} BPM "
+        "with at most two decimals; nothing was sent"
+    )
+    if isinstance(value, str):
+        text = value.strip()
+        if not _TEMPO.fullmatch(text):
+            raise Refused(problem)
+        bpm = float(text)
+    elif isinstance(value, int | float) and not isinstance(value, bool):
+        bpm = float(value)
+        if not math.isfinite(bpm) or round(bpm, 2) != bpm:
+            raise Refused(problem)
+    else:
+        raise Refused(problem)
+    if not LOWEST_BPM <= bpm <= HIGHEST_BPM:
+        raise Refused(problem)
+    return bpm
 
 
 @dataclass
@@ -170,6 +205,20 @@ class Workshop:
             "key_variable": KEY_VARIABLE,
             "clips": clips,
             "live": self.link.state(folder, made_ids),
+            "field": self._field(job is not None),
+        }
+
+    def _field(self, busy: bool) -> dict[str, Any]:
+        """What the page's tempo field shows until something is typed in it (#17): Live's
+        tempo while no job runs and Live answers, otherwise ``--bpm``; and its limits."""
+        found = None if busy else self.link.peek_tempo()
+        return {
+            "bpm": self.bpm if found is None else found,
+            "live": found is not None,
+            "bars": self.bars,
+            "lowest": LOWEST_BPM,
+            "highest": HIGHEST_BPM,
+            "seconds": [MIN_SOURCE_SECONDS, MAX_SOURCE_SECONDS],
         }
 
     def audio(self, clip_id: str) -> Path | None:
@@ -220,14 +269,44 @@ class Workshop:
         except (LiveError, OSError) as problem:
             self.link.note(f"set file not written: {problem}")
 
-    def new_set(self, description: str) -> None:
+    def _length_ok(self, bpm: float) -> None:
+        duration = duration_seconds(self.bars, bpm)
+        if not MIN_SOURCE_SECONDS <= request_seconds(duration) <= MAX_SOURCE_SECONDS:
+            raise Refused(
+                f"{self.bars} bars at {bpm:g} BPM last {duration:.1f} s, but the API takes "
+                f"{MIN_SOURCE_SECONDS:g} to {MAX_SOURCE_SECONDS:g} s: choose another tempo; "
+                "nothing was sent"
+            )
+
+    def _follow(self, bpm: float) -> None:
+        """Set Live's tempo to the one typed for a new set, when Live answers."""
+        if not self.link.on:
+            return
+        try:
+            before = self.link.set_tempo(bpm)
+        except LiveError:
+            self.link.note(f"Live not connected: the set is made at {bpm:g} bpm")
+            return
+        if before is None:
+            self.link.note(f"Live is at {bpm:g} bpm")
+        else:
+            self.link.note(f"Live's tempo set to {bpm:g} bpm (was {before:g})")
+
+    def new_set(self, description: str, tempo: float | None = None) -> None:
+        """A new set at ``tempo`` (typed in the page), or at Live's tempo without one."""
         description = description.strip()
         with self._lock:
             self._idle()
             if not description:
                 raise Refused("describe the music first")
+            if tempo is not None:
+                self._length_ok(tempo)
             self._client()  # say a missing key before asking Live
-        bpm = self._tempo()
+        if tempo is None:
+            bpm = self._tempo()
+        else:
+            bpm = tempo
+            self._follow(bpm)
         with self._lock:
             self._idle()
             try:

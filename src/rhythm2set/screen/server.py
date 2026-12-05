@@ -14,7 +14,8 @@ Every ``/set/`` route asks what the toolkit asks of ``/control``: the screen's o
 (the ``X-Screen-Token`` header; the audio route, fed to an ``<audio>`` element, takes it
 as ``?token=``). Only ``127.0.0.1`` is bound, as in the toolkit.
 
-Routes: ``GET /set/state``; ``POST /set/new`` ``{description}``; ``POST /set/again``
+Routes: ``GET /set/state`` (with ``field``, what the tempo field shows, #17);
+``POST /set/new`` ``{description, tempo}`` (``tempo`` as typed, optional, #17); ``POST /set/again``
 ``{clip, words, strength}``; ``POST /set/continue``; ``POST /set/remake``;
 ``POST /set/previous`` ``{clip}``; ``POST /set/live`` (send every clip to Live again);
 ``POST /set/fire`` ``{clip}`` (launch the clip in Live); ``GET /set/audio/<clip>``
@@ -39,7 +40,7 @@ from mpc_iml.screen import server as toolkit
 from mpc_iml.screen.server import TOKEN_HEADER, Screen
 
 from rhythm2set.generate import CLIP_IDS
-from rhythm2set.screen.workshop import Refused, Workshop
+from rhythm2set.screen.workshop import Refused, Workshop, page_tempo
 
 # The band block of the toolkit's page, replaced as a whole.
 TOOLKIT_BLOCK = (
@@ -185,7 +186,11 @@ def _handler(screen: SetScreen) -> Callable[..., BaseHTTPRequestHandler]:
             try:
                 asked = self._json()
                 if path == "/set/new":
-                    workshop.new_set(str(asked.get("description", "")))
+                    tempo = asked.get("tempo")
+                    workshop.new_set(
+                        str(asked.get("description", "")),
+                        None if tempo is None else page_tempo(tempo),
+                    )
                 elif path == "/set/again":
                     workshop.again(
                         str(asked.get("clip", "")),
