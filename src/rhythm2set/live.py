@@ -17,7 +17,7 @@ import json
 import re
 import socket
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -61,7 +61,7 @@ _DESCRIBED: Mapping[str, str] = {
 """How the set file's description ends for each DRIVING move: ``driving with <...>.``"""
 
 # The Remote Script's command names used here, in one place (#24). Its handshake does not
-# list every command it takes, so the playhead command is tried and may be unknown.
+# list every command it takes, so the playhead command is tried and may be refused.
 FIRE_CLIP = "fire_clip"
 START_PLAYBACK = "start_playback"
 STOP_PLAYBACK = "stop_playback"
@@ -77,7 +77,11 @@ class LiveError(Exception):
     """Live cannot be reached, refused a command, or the request cannot be done."""
 
 
-class UnknownCommand(LiveError):
+class Refused(LiveError):
+    """Live answered the command with an error (``status: error``), whatever it said."""
+
+
+class UnknownCommand(Refused):
     """The Remote Script answered that it does not know the command."""
 
 
@@ -145,7 +149,7 @@ class Live:
             raise LiveError(f"{command}: Live's answer is not a JSON object")
         if reply.get("status") == "error":
             said = str(reply.get("message", "no message"))
-            kind = UnknownCommand if "unknown command" in said.lower() else LiveError
+            kind = UnknownCommand if "unknown command" in said.lower() else Refused
             raise kind(f"Live refused {command}: {said}")
         if reply.get("status") != "success":
             raise LiveError(f"{command}: unexpected answer from Live: {reply!r}")
@@ -257,17 +261,21 @@ def play(live: Live, track: int | str) -> Track:
     return target
 
 
-def reset(live: Live) -> str:
+def reset(live: Live, log: Callable[[str], None] | None = None) -> str:
     """Stop the transport and put the playhead at the start; Live stays stopped and the
     clips stay in their slots (#24). The engine begins its map again at the next clock
     Start, which Live sends when it starts from the beginning.
 
-    A Remote Script that does not know the playhead command gets a second stop instead,
-    as pressing Live's stop button twice does. Returns the line for the page."""
+    When Live refuses the playhead command, whatever its message (the installed Remote
+    Script may not know it, or may not take its parameter), a second stop is sent
+    instead, as pressing Live's stop button twice does, and the refusal goes to ``log``.
+    A Live that does not answer still fails. Returns the line for the page."""
     live.request(STOP_PLAYBACK)
     try:
         live.request(SET_PLAYHEAD, {"time": 0.0})
-    except UnknownCommand:
+    except Refused as refusal:
+        if log is not None:
+            log(str(refusal))
         live.request(STOP_PLAYBACK)
         return STOPPED_TWICE
     return STOPPED_AT_START

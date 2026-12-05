@@ -186,7 +186,7 @@ class LiveLink:
             raise LiveError("Live is off: start the screen with --live-track")
         try:
             with Live(self.host, self.port) as live:
-                line = reset(live)
+                line = reset(live, log=lambda said: self._say(f"reset: {said}"))
         except LiveError as error:
             self._failed(error)
             raise

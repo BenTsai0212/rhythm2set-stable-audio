@@ -305,6 +305,26 @@ def test_reset_stops_twice_with_a_script_without_the_playhead_command(
     assert (fake.playing, fake.time) == (False, 0.0)
 
 
+def test_reset_stops_twice_on_another_refusal_and_logs_what_live_said(
+    fake: FakeLive, web: Page
+) -> None:
+    fake.playing = True
+    fake.refuse["set_arrangement_time"] = "Invalid parameter: time"
+    answer = web.post("/set/reset")
+    assert answer.status == 200
+    assert answer.json()["live"]["note"] == (
+        "Live stopped (sent stop twice; check that Live is at 1.1.1)"
+    )
+    assert [c for c, _ in fake.changes()] == [
+        "stop_playback",
+        "set_arrangement_time",
+        "stop_playback",
+    ]
+    out = web.workshop.link._out
+    assert isinstance(out, io.StringIO)
+    assert "Live refused set_arrangement_time: Invalid parameter: time" in out.getvalue()
+
+
 def test_reset_says_when_live_does_not_answer(api: FakeApi, sets: Path) -> None:
     link = LiveLink(sets, 1, port=closed_port(), out=io.StringIO())
     web, close = open_page(api, sets, link=link)
