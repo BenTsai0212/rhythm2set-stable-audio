@@ -5,6 +5,7 @@
 .bandin { display: flex; gap: 0.6em; align-items: stretch; height: 2.3em; flex: none; }
 .bandin > .lab { align-self: center; flex: none; }
 .bandtext { flex: 1; min-width: 0; font-family: var(--mono); font-size: 1em; color: var(--amber); background: var(--inset); border: 1px solid #000; border-radius: 0.35em; padding: 0 0.7em; box-shadow: inset 0 0.15em 0.4em rgba(0, 0, 0, 0.7); text-shadow: 0 0 0.6em rgba(255, 178, 62, 0.35); }
+.bandtext.bandbpm { flex: none; width: 3.6em; padding: 0 0.4em; text-align: right; }
 .bandtext::placeholder { color: #6a5530; }
 .bandgo { flex: none; display: flex; align-items: center; gap: 0.6em; padding: 0 1em; letter-spacing: 0.12em; color: var(--amber); }
 .bandgo.busy { color: var(--text); cursor: default; }

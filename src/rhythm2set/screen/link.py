@@ -73,6 +73,9 @@ class LiveLink:
         self._waiting = 0
         self._queue: queue.Queue[tuple[str, Path, Mark, float | None]] = queue.Queue()
         self._thread: threading.Thread | None = None
+        self.peek_seconds = 1.0
+        """How long a tempo read for the page's tempo field is kept (#17)."""
+        self._peeked: tuple[float, float | None] | None = None
 
     @property
     def on(self) -> bool:
@@ -110,6 +113,43 @@ class LiveLink:
             return None
         self._worked()
         return round(found, 2)
+
+    def peek_tempo(self) -> float | None:
+        """Live's tempo for the page's tempo field (#17), read at most once a
+        ``peek_seconds``; quiet: a Live that does not answer is ``None`` and nothing else."""
+        if not self.on:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            kept = self._peeked
+        if kept is not None and now - kept[0] < self.peek_seconds:
+            return kept[1]
+        try:
+            with Live(self.host, self.port) as live:
+                found: float | None = round(session(live)[0], 2)
+        except LiveError:
+            found = None
+        with self._lock:
+            self._peeked = (now, found)
+        return found
+
+    def set_tempo(self, bpm: float) -> float | None:
+        """Set Live's tempo now; Live's tempo before, or ``None`` when it was ``bpm``.
+        Raises ``LiveError`` when Live does not answer."""
+        if self.track is None:
+            raise LiveError("Live is off: start the screen with --live-track")
+        try:
+            with Live(self.host, self.port) as live:
+                before = set_tempo(live, bpm)
+        except LiveError as error:
+            self._failed(error)
+            raise
+        self._worked()
+        with self._lock:
+            self._peeked = None
+        if before is not None:
+            self._say(f"tempo set to {bpm:g} BPM (was {before:g})")
+        return before
 
     def fire(self, clip_id: str) -> None:
         """Launch the clip's slot; raises ``LiveError`` with what went wrong."""
