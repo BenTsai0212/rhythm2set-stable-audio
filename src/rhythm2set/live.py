@@ -1,8 +1,8 @@
 """Send the clips of a set into Ableton Live, and install the set file for play-set.
 
     uv run python -m rhythm2set.live check
-    uv run python -m rhythm2set.live send <set folder> --track <index or name>
-    uv run python -m rhythm2set.live set-file [--data mpc-iml-data]
+    uv run python -m rhythm2set.live send <set folder> --track <index or name> [--set-tempo]
+    uv run python -m rhythm2set.live set-file [--data mpc-iml-data] [--tempo <bpm>]
 
 Live is reached through the Remote Script of ahujasid/ableton-mcp, which listens on
 TCP 127.0.0.1:9877: a request is one JSON object, the reply is one JSON object. The
@@ -13,6 +13,7 @@ commands that reach Live are run by a person with Live open.
 import argparse
 import ipaddress
 import json
+import re
 import socket
 import sys
 from collections.abc import Mapping, Sequence
@@ -133,6 +134,15 @@ def track_info(live: Live, index: int) -> Track:
     )
 
 
+def set_tempo(live: Live, bpm: float) -> float | None:
+    """Set Live's tempo to ``bpm`` when it differs; Live's tempo before, or ``None``."""
+    tempo, _ = session(live)
+    if abs(tempo - bpm) <= 0.005:
+        return None
+    live.request("set_tempo", {"tempo": bpm})
+    return tempo
+
+
 def find_track(live: Live, track: int | str, count: int) -> Track:
     if isinstance(track, int):
         if not 0 <= track < count:
@@ -153,6 +163,41 @@ class SentClip:
     row: int
     path: Path
     replaced: bool
+
+
+def audio_track(live: Live, track: int | str, rows: Sequence[int]) -> Track:
+    """The track to put clips in, checked: an audio track with a slot for every row."""
+    _, count = session(live)
+    target = find_track(live, track, count)
+    if not target.audio:
+        raise LiveError(f"track {target.index} ({target.name}) is not an audio track")
+    for row in rows:
+        if row >= len(target.slots):
+            raise LiveError(
+                f"track {target.index} has {len(target.slots)} clip slots; "
+                f"row {row} needs more scenes in Live"
+            )
+    return target
+
+
+def put_clip(live: Live, target: Track, clip_id: str, row: int, path: Path) -> SentClip:
+    """Put the file at ``path`` into ``row`` of ``target``, replacing what is there."""
+    where = {"track_index": target.index, "clip_index": row}
+    replaced = target.slots[row]
+    if replaced:
+        live.request("delete_clip", where)
+    live.request("create_audio_clip", {**where, "path": str(path)}, CREATE_TIMEOUT)
+    live.request("set_clip_name", {**where, "name": clip_id})
+    return SentClip(clip_id, row, path, replaced)
+
+
+def fire_clip(live: Live, track: int | str, row: int) -> Track:
+    """Launch the clip in ``row`` of ``track``; Live's launch quantisation decides when."""
+    target = audio_track(live, track, [row])
+    if not target.slots[row]:
+        raise LiveError(f"track {target.index} has no clip in row {row}")
+    live.request("fire_clip", {"track_index": target.index, "clip_index": row})
+    return target
 
 
 def clips_to_send(
@@ -191,42 +236,39 @@ def send_clips(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     out: TextIO | None = None,
+    tempo: bool = False,
 ) -> list[SentClip]:
     """Put the clips of the set in ``folder`` into the clip slots of one audio track.
 
     Everything is checked before the first change: the files, the connection, that the
-    track exists, is an audio track and has a slot for every row.
+    track exists, is an audio track and has a slot for every row. With ``tempo``, Live's
+    tempo is set to the set's when it differs; otherwise a difference is only warned of.
     """
     check_host(host)
     planned = clips_to_send(folder, only, scenes)
     record = load_record(folder)
     sent: list[SentClip] = []
     with Live(host, port) as live:
-        tempo, count = session(live)
-        target = find_track(live, track, count)
-        if not target.audio:
-            raise LiveError(f"track {target.index} ({target.name}) is not an audio track")
-        for clip_id, row, _ in planned:
-            if row >= len(target.slots):
-                raise LiveError(
-                    f"{clip_id}: track {target.index} has {len(target.slots)} clip slots; "
-                    f"row {row} needs more scenes in Live"
-                )
+        target = audio_track(live, track, [row for _, row, _ in planned])
         bpm = record.get("bpm")
-        if out is not None and bpm is not None and abs(tempo - float(bpm)) > 0.005:
-            print(
-                f"warning: Live's tempo is {tempo:g} BPM; the set is {float(bpm):g} BPM", file=out
-            )
+        if bpm is not None:
+            if tempo:
+                before = set_tempo(live, float(bpm))
+                if out is not None and before is not None:
+                    print(f"Live's tempo set to {float(bpm):g} BPM (was {before:g})", file=out)
+            else:
+                live_tempo, _ = session(live)
+                if out is not None and abs(live_tempo - float(bpm)) > 0.005:
+                    print(
+                        f"warning: Live's tempo is {live_tempo:g} BPM; the set is "
+                        f"{float(bpm):g} BPM (--set-tempo sets it)",
+                        file=out,
+                    )
         for clip_id, row, path in planned:
-            where = {"track_index": target.index, "clip_index": row}
-            replaced = target.slots[row]
-            if replaced:
-                live.request("delete_clip", where)
-            live.request("create_audio_clip", {**where, "path": str(path)}, CREATE_TIMEOUT)
-            live.request("set_clip_name", {**where, "name": clip_id})
-            sent.append(SentClip(clip_id, row, path, replaced))
+            one = put_clip(live, target, clip_id, row, path)
+            sent.append(one)
             if out is not None:
-                how = "replaced" if replaced else "new"
+                how = "replaced" if one.replaced else "new"
                 print(f"{clip_id}: track {target.index}, row {row} ({how})", file=out, flush=True)
     return sent
 
@@ -241,14 +283,42 @@ def check(host: str, port: int, out: TextIO) -> None:
             print(f"{index}: {info.name} ({kind}, {len(info.slots)} clip slots)", file=out)
 
 
-def install_set_file(data: Path, force: bool, out: TextIO) -> Path:
+_TEMPO = re.compile(r'"tempo": [0-9.]+')
+
+
+def set_file_text(tempo: float | None = None) -> str:
+    """The packaged set file, with ``tempo`` (rounded to two decimals) when given."""
     text = resources.files("rhythm2set").joinpath(SET_FILE).read_text(encoding="utf-8")
+    if tempo is None:
+        return text
+    return _TEMPO.sub(f'"tempo": {round(tempo, 2):g}', text, count=1)
+
+
+def _ours(text: str) -> bool:
+    """Whether ``text`` is the packaged set file, whatever its tempo."""
+    try:
+        found = json.loads(text)
+    except ValueError:
+        return False
+    packaged = json.loads(set_file_text())
+    return isinstance(found, dict) and {**found, "tempo": 0} == {**packaged, "tempo": 0}
+
+
+def install_set_file(
+    data: Path, force: bool, out: TextIO | None = None, tempo: float | None = None
+) -> Path:
+    """Write the set file to ``<data>/sets/``. A copy that differs from the packaged one
+    in more than its tempo (one edited by hand) is only replaced with ``force``."""
+    text = set_file_text(tempo)
     target = data / "sets" / SET_FILE
-    if target.exists() and target.read_text(encoding="utf-8") != text and not force:
-        raise LiveError(f"{target} exists and differs; add --force to replace it")
+    if target.exists() and not force:
+        current = target.read_text(encoding="utf-8")
+        if current != text and not _ours(current):
+            raise LiveError(f"{target} exists and differs; add --force to replace it")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text, encoding="utf-8")
-    print(f"wrote {target}", file=out)
+    if out is not None:
+        print(f"wrote {target}", file=out)
     return target
 
 
@@ -291,9 +361,13 @@ def parser() -> argparse.ArgumentParser:
     send.add_argument("--track", required=True, type=_track, help="index or name")
     send.add_argument("--only", nargs="+", choices=CLIP_IDS, default=[], metavar="CLIP")
     send.add_argument("--scenes", action="append", default=[], metavar="CLIP=ROW")
+    send.add_argument(
+        "--set-tempo", action="store_true", help="set Live's tempo to the set's when it differs"
+    )
     set_file = commands.add_parser("set-file", help=f"copy {SET_FILE} to <data>/sets/")
     set_file.add_argument("--data", type=Path, default=Path("mpc-iml-data"))
     set_file.add_argument("--force", action="store_true", help="replace a different file")
+    set_file.add_argument("--tempo", type=float, help="the tempo written into the set file")
     return p
 
 
@@ -316,9 +390,10 @@ def main(
                 host=args.host,
                 port=args.port,
                 out=out,
+                tempo=args.set_tempo,
             )
         else:
-            install_set_file(args.data, args.force, out)
+            install_set_file(args.data, args.force, out, args.tempo)
     except LiveError as error:
         print(f"error: {error}", file=err)
         return 1

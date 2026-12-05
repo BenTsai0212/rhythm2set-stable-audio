@@ -50,7 +50,19 @@ The play-set screen of mpc-iml-toolkit, with its "The band plays" block turned i
 uv run python -m rhythm2set.screen --sets sets
 ```
 
-The page opens on this computer only (`127.0.0.1`, port 6452 as in the toolkit); the rest of the screen and its connection to the engine are the toolkit's. The open set is `sets/current`; a new set replaces it when all six clips are made, and the set that was there is kept as `sets/set-<time>`. A clip being tried again after an API hiccup shows RETRYING. When a new set stops after its first clip (`home-verse`) was made, the clips made so far become the open set and the button reads Continue, which makes only the missing clips with the same description, tempo and bars; change the description and the button makes a new set again. A new set that stops before its first clip leaves the open set as it was. `--bpm` (default 88) and `--bars` (default 8) are used for a new set; `--port`, `--engine-port`, `--reply-port` and `--no-browser` are the toolkit's.
+The page opens on this computer only (`127.0.0.1`, port 6452 as in the toolkit); the rest of the screen and its connection to the engine are the toolkit's. The open set is `sets/current`; a new set replaces it when all six clips are made, and the set that was there is kept as `sets/set-<time>`. A clip being tried again after an API hiccup shows RETRYING. When a new set stops after its first clip (`home-verse`) was made, the clips made so far become the open set and the button reads Continue, which makes only the missing clips with the same description, tempo and bars; change the description and the button makes a new set again. A new set that stops before its first clip leaves the open set as it was. `--bars` (default 8) is used for a new set, and `--bpm` (default 88) when Live's tempo cannot be read (see below); `--port`, `--engine-port`, `--reply-port` and `--no-browser` are the toolkit's.
+
+### The page drives Live
+
+With `--live-track <index or name>` (the audio track of the one-time setup below), the page works with Live open in the background, through the same Remote Script as `rhythm2set.live`:
+
+- A new set takes Live's tempo, rounded to two decimals; the footer shows the tempo used and says when it came from Live. When Live cannot be reached, `--bpm` is used and the page says so.
+- Each clip goes into its scene row as soon as it is made (new set, Continue, Make again, Remake) and after Previous, replacing what is there, so you can start on `home-verse` while the rest arrives. What is sent is a copy in `sets/live/`, because the set folders are renamed and Previous swaps files while Live keeps the path it loaded; these copies are never moved or deleted. When the set's tempo is not Live's, Live's tempo is set to the set's, and the footer says so.
+- A send that fails never fails the clip: it is kept, its cell shows a small ring for "not in Live", the footer says what went wrong, and **Send to Live** sends every clip of the set again.
+- A click on a ready clip's name launches it in Live; Live's launch quantisation decides when. This is for listening in context and setting up; during a performance the engine switches scenes from your drums as before. The clip the engine is on is filled with its column's colour.
+- With `--data <folder>` (the engine's data folder), a new set also writes the set file with its tempo, so the engine's screen does not warn of a tempo mismatch.
+
+Without `--live-track` nothing is sent to Live and the footer says how to turn it on. `--live-host` (a loopback address, default `127.0.0.1`) and `--live-port` (default `9877`) reach the Remote Script; `--engine-set <name>` asks the engine for that set once it answers.
 
 As with the command above, real generation is run by a person with their own key in `STABILITY_API_KEY`, set in the shell that starts the screen, and costs credits. Without the key the page still opens and plays the clips already made; Generate says which variable to set. Coding agents and CI never call the real API and do not open the page.
 
@@ -73,7 +85,7 @@ uv run python -m rhythm2set.live set-file
 uv run python -m mpc_iml.sets check mpc-iml-data/sets/rhythm2set.json
 ```
 
-`set-file` writes `mpc-iml-data/sets/rhythm2set.json` (`--data <folder>` for another data folder). It does not replace a copy you have edited unless you add `--force`.
+`set-file` writes `mpc-iml-data/sets/rhythm2set.json` (`--data <folder>` for another data folder, `--tempo <bpm>` for the tempo written in it, default 88). It does not replace a copy you have edited unless you add `--force`; a copy that differs only in its tempo is replaced.
 
 5. **Map the scenes to the notes** (channel 16), as in step 3 of the play-set guide, choosing the set `rhythm2set`:
 
@@ -100,7 +112,19 @@ Load the six clips of a generated set into one audio track, by index or by name:
 uv run python -m rhythm2set.live send sets/first --track 0
 ```
 
-Each clip replaces whatever is in its slot and is named with its clip id. Before changing anything, `send` checks that every clip has its file, that Live answers, and that the track exists and is an audio track with enough clip slots; otherwise it stops with a message and changes nothing. It prints one line per clip, and a warning when Live's tempo is not the set's. Options: `--only <clip>…` sends only those clips, `--scenes <clip>=<row>` puts a clip in another row, and `--host` (a loopback address, default `127.0.0.1`) and `--port` (default `9877`) reach the Remote Script. Then play as in step 4 of the play-set guide.
+Each clip replaces whatever is in its slot and is named with its clip id. Before changing anything, `send` checks that every clip has its file, that Live answers, and that the track exists and is an audio track with enough clip slots; otherwise it stops with a message and changes nothing. It prints one line per clip, and a warning when Live's tempo is not the set's; with `--set-tempo` it sets Live's tempo to the set's instead and says so. Options: `--only <clip>…` sends only those clips, `--scenes <clip>=<row>` puts a clip in another row, and `--host` (a loopback address, default `127.0.0.1`) and `--port` (default `9877`) reach the Remote Script. Then play as in step 4 of the play-set guide.
+
+## Start everything with one command
+
+With the one-time setup done, the MPC connected and Live open (or opened by the command), one command starts the engine and the page:
+
+```bash
+uv run python -m rhythm2set.start --live-track Clips
+```
+
+It checks that ports 6450, 6451 and 6452 are free (and stops, naming the ones in use, when they are not), writes the set file with the open set's tempo (an edited copy is left alone, with a warning), starts the engine (`python -m mpc_iml.engine mpc-iml-data --preset play-set --clock --takes mpc-iml-data/takes`), and starts the page with `--sets sets`, `--data mpc-iml-data`, the Live track and `--engine-set rhythm2set`, so the page asks the engine for the set `rhythm2set` once the engine answers. Ctrl-C stops both; when one of them stops by itself, the other is stopped too.
+
+Options: `--live-track <index or name>` (or the environment variable `RHYTHM2SET_LIVE_TRACK`; without either, the page starts with Live off), `--live-set <file.als>` (or `RHYTHM2SET_LIVE_SET`) to open a Live set first with macOS `open`, `--sets`, `--data`, `--takes` (default `<data>/takes`) and `--no-browser`. Nothing in the repo names your own paths: keep your Live set where you like and pass it, or set the variables in your shell profile. Real generation still needs `STABILITY_API_KEY` in the shell that runs the command.
 
 ## Run the checks
 

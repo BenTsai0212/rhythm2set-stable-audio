@@ -78,6 +78,21 @@
     }
     redraw();
   }
+  /* A click on a ready clip's name launches it in Live; Live's launch quantisation
+     decides when (#14). During a performance the engine switches with its notes. */
+  function fire(id) {
+    if (!state || state.clips[id].state !== "ready") { return; }
+    if (!state.live.on) { say("Live is off: start the screen with --live-track"); return; }
+    ask("/set/fire", { clip: id });
+  }
+  function liveLine(live) {
+    if (!live.on) { return { text: "Live off · add --live-track", err: false }; }
+    if (live.sending) { return { text: "sending to Live", err: false }; }
+    if (live.reachable === false) { return { text: "Live not connected", err: true, title: live.error }; }
+    if (live.error) { return { text: "Live: " + live.error, err: true, title: live.error }; }
+    if (live.note) { return { text: live.note, err: false }; }
+    return { text: "Live track " + live.track, err: false };
+  }
   function pick(id) {
     picked = picked === id ? null : id;
     if (picked) {
@@ -98,17 +113,29 @@
   function cell(id) {
     var clip = state.clips[id];
     var part = partOf(id).toUpperCase();
+    var live = state.live;
     var box = el("div", "clip bandclip " + clip.state);
     if (clip.state === "ready" && clip.stale) { box.classList.add("stale"); }
     if (picked === id) { box.classList.add("picked"); }
+    if (state.playing === id) {
+      box.classList.add("at");
+      box.style.setProperty("--c", colOf(id).c);
+    }
     var name = el("button", "bname");
     name.type = "button";
-    name.setAttribute("aria-label", nameOf(id));
-    name.title = nameOf(id);
+    var fires = clip.state === "ready" && live.on;
+    name.setAttribute("aria-label", fires ? "Play " + nameOf(id) + " in Live" : nameOf(id));
+    name.title = fires ? "Play in Live" : nameOf(id);
+    name.addEventListener("click", function () { fire(id); });
     name.appendChild(el("i", "tri"));
     var shown = { generating: "GENERATING", retrying: "RETRYING", ready: part }[clip.state] || part + " · empty";
     name.appendChild(el("span", null, shown));
     box.appendChild(name);
+    if (clip.state === "ready" && live.on && !live.clips[id]) {
+      var mark = el("i", "nolive");
+      mark.title = "not in Live";
+      box.appendChild(mark);
+    }
     if (clip.state === "ready") {
       box.appendChild(button(playing === id ? "stop" : "play", (playing === id ? "Stop " : "Play ") + nameOf(id) + " here", function () { hear(id); }, playing === id));
       box.appendChild(button("edit", "Change " + nameOf(id), function () { pick(id); }, picked === id));
@@ -162,6 +189,12 @@
     info.classList.toggle("err", !!problem);
     info.textContent = problem || state.bars + " bars · " + state.bpm + " bpm · no drums · orange = out of date";
     info.title = problem || "";
+    var line = liveLine(state.live);
+    $("bandlive").textContent = line.text;
+    $("bandlive").title = line.title || line.text;
+    $("bandlive").classList.toggle("err", line.err);
+    var missing = Object.keys(state.live.clips || {}).filter(function (k) { return !state.live.clips[k]; });
+    $("bandsend").hidden = !state.live.on || busy || state.live.sending || missing.length === 0;
 
     var remake = $("bandremake");
     remake.hidden = busy || state.stale.length === 0;
@@ -218,5 +251,6 @@
   $("editback").addEventListener("click", function () { if (picked) { ask("/set/previous", { clip: picked }); } });
   $("editdone").addEventListener("click", function () { picked = null; redraw(); });
   $("bandremake").addEventListener("click", function () { ask("/set/remake", {}); });
+  $("bandsend").addEventListener("click", function () { ask("/set/live", {}); });
   load();
 })();

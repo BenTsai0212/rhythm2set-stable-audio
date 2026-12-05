@@ -6,6 +6,9 @@ The open set is ``<sets>/current``. A new set is made in ``<sets>/new`` and beco
 kept as ``<sets>/set-<time>``. A new set that fails before ``home-verse`` is kept as
 ``<sets>/set-<time>-unfinished`` and ``current`` stays as it was. Nothing is deleted.
 
+With a link to Live (#14), a new set takes Live's tempo, each clip is sent to Live as
+soon as it is made or brought back with Previous, and a clip's name fires it in Live.
+
 The key is read from ``STABILITY_API_KEY`` when a job starts; it is handed to the
 client and never kept here, put in a state or printed.
 """
@@ -34,6 +37,8 @@ from rhythm2set.generate import (
     previous,
     run,
 )
+from rhythm2set.live import LiveError, install_set_file
+from rhythm2set.screen.link import LiveLink
 from rhythm2set.stability import API_BASE, KEY_VARIABLE, ApiError, Client
 
 CURRENT = "current"
@@ -59,6 +64,8 @@ class Job:
     now: str | None = None
     retry: str | None = None
     """The last retry line for the clip being made, if it is being tried again."""
+    bpm: float | None = None
+    """The tempo of a new set (``set``); the others use the set's own."""
 
 
 class Workshop:
@@ -74,6 +81,8 @@ class Workshop:
         choose_seed: Callable[[], int] | None = None,
         environ: Mapping[str, str] = os.environ,
         out: TextIO | None = None,
+        link: LiveLink | None = None,
+        data: Path | None = None,
     ) -> None:
         self.sets = sets
         self.bpm = bpm
@@ -84,6 +93,9 @@ class Workshop:
         self._seed = choose_seed or (lambda: random.SystemRandom().randint(1, MAX_SEED))
         self._environ = environ
         self._out = out
+        self.link = link or LiveLink(sets, None)
+        self.data = data
+        """The engine's data folder; a new set writes the set file there with its tempo."""
         self._lock = threading.Lock()
         self._job: Job | None = None
         self._thread: threading.Thread | None = None
@@ -133,9 +145,11 @@ class Workshop:
             }
         made_count = sum(1 for clip in clips.values() if clip["state"] == "ready")
         description = record.get("description", "")
+        bpm = job.bpm if job is not None and job.bpm is not None else self.bpm
+        made_ids = [k for k in CLIP_IDS if clips[k]["state"] == "ready"]
         return {
             "description": description,
-            "bpm": record.get("bpm", self.bpm),
+            "bpm": record.get("bpm", bpm),
             "bars": record.get("bars", self.bars),
             "made": made_count,
             "of": len(CLIP_IDS),
@@ -155,6 +169,7 @@ class Workshop:
             "error": error,
             "key_variable": KEY_VARIABLE,
             "clips": clips,
+            "live": self.link.state(folder, made_ids),
         }
 
     def audio(self, clip_id: str) -> Path | None:
@@ -186,21 +201,46 @@ class Workshop:
         if self._job is not None:
             raise Refused("a set is being made; wait until it is done", 409)
 
+    def _tempo(self) -> float:
+        """Live's tempo for a new set, or ``--bpm`` when Live cannot be asked."""
+        if not self.link.on:
+            return self.bpm
+        found = self.link.tempo()
+        if found is None:
+            self.link.note(f"Live not connected: {self.bpm:g} bpm from --bpm")
+            return self.bpm
+        self.link.note(f"tempo from Live: {found:g} bpm")
+        return found
+
+    def _set_file(self, bpm: float) -> None:
+        if self.data is None:
+            return
+        try:
+            install_set_file(self.data, False, tempo=bpm)
+        except (LiveError, OSError) as problem:
+            self.link.note(f"set file not written: {problem}")
+
     def new_set(self, description: str) -> None:
         description = description.strip()
         with self._lock:
             self._idle()
             if not description:
                 raise Refused("describe the music first")
+            self._client()  # say a missing key before asking Live
+        bpm = self._tempo()
+        with self._lock:
+            self._idle()
             try:
-                clips = plan(description, self.bpm, self.bars)
+                clips = plan(description, bpm, self.bars)
             except SetupError as problem:
                 raise Refused(str(problem)) from None
             client = self._client()
             work = self.sets / NEW
             if work.exists():
                 work.replace(self._aside("unfinished"))
-            self._start(Job("set", work, [c.id for c in clips]), description, clips, client)
+            self._set_file(bpm)
+            job = Job("set", work, [c.id for c in clips], bpm=bpm)
+            self._start(job, description, clips, client)
 
     def continue_set(self) -> None:
         """Make the clips the open set is missing, with its description, tempo and bars."""
@@ -249,9 +289,33 @@ class Workshop:
         with self._lock:
             self._idle()
             try:
-                return previous(self.folder, clip_id)
+                version = previous(self.folder, clip_id)
             except SetupError as problem:
                 raise Refused(str(problem)) from None
+            bpm = load_record(self.folder).get("bpm")
+        self.link.send(clip_id, self.folder / f"{clip_id}.wav", bpm)
+        return version
+
+    def send_to_live(self) -> None:
+        """Send every clip of the open set to Live again."""
+        if not self.link.on:
+            raise Refused("Live is off: start the screen with --live-track")
+        with self._lock:
+            self._idle()
+            record = self._record()
+        ready = [k for k in CLIP_IDS if self._has(record, k)]
+        self.link.send_all(self.folder, ready, record.get("bpm"))
+
+    def fire(self, clip_id: str) -> None:
+        """Launch a ready clip of the open set in Live."""
+        if not self.link.on:
+            raise Refused("Live is off: start the screen with --live-track")
+        if self.audio(clip_id) is None:
+            raise Refused(f"{clip_id} is not ready")
+        try:
+            self.link.fire(clip_id)
+        except LiveError as problem:
+            raise Refused(str(problem), 409) from None
 
     def wait(self, seconds: float = 10.0) -> None:
         """Wait for the running job, if any (for tests and for closing)."""
@@ -312,9 +376,16 @@ class Workshop:
             job.retry = None
             if version is None:
                 job.now = clip_id
-            else:
-                job.now = None
-                job.done.append(clip_id)
+                return
+            job.now = None
+            job.done.append(clip_id)
+            folder, bpm = job.folder, job.bpm
+        if bpm is None:
+            try:
+                bpm = load_record(folder).get("bpm")
+            except (SetupError, ValueError, OSError):
+                bpm = None
+        self.link.send(clip_id, folder / f"{clip_id}.wav", bpm)
 
     def _retrying(self, line: str) -> None:
         with self._lock:
@@ -328,7 +399,7 @@ class Workshop:
         error: str | None = None
         try:
             record = load_record(job.folder) if job.kind != "set" else {}
-            bpm = record.get("bpm", self.bpm)
+            bpm = job.bpm if job.bpm is not None else record.get("bpm", self.bpm)
             bars = record.get("bars", self.bars)
             run(description, job.folder, bpm, bars, clips, client, out, self._seed, self._progress)
         except ApiError as problem:

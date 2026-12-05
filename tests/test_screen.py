@@ -18,6 +18,7 @@ import pytest
 from fake_api import KEY, FakeApi
 
 from rhythm2set import generate
+from rhythm2set.screen.link import LiveLink
 from rhythm2set.screen.server import SetScreen, page
 from rhythm2set.screen.workshop import Workshop
 
@@ -95,7 +96,12 @@ class Page:
 
 
 def open_page(
-    api: FakeApi, sets: Path, environ: dict[str, str] | None = None, retry_seconds: float = 0
+    api: FakeApi,
+    sets: Path,
+    environ: dict[str, str] | None = None,
+    retry_seconds: float = 0,
+    link: LiveLink | None = None,
+    data: Path | None = None,
 ) -> tuple[Page, Callable[[], None]]:
     seeds = iter(range(1001, 9999))
     log = io.StringIO()
@@ -107,6 +113,8 @@ def open_page(
         choose_seed=lambda: next(seeds),
         environ={"STABILITY_API_KEY": KEY} if environ is None else environ,
         out=log,
+        link=link,
+        data=data,
     )
     screen = SetScreen(workshop, http_port=0, control_port=0, reply_port=0, tick=0.05)
     screen.start()
