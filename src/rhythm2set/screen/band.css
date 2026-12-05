@@ -52,3 +52,5 @@
 .bandlive { flex: none; max-width: 40%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bandlive.err { color: var(--b-old); }
 .bandsend { flex: none; height: 2.2em; padding: 0 0.8em; color: var(--amber); }
+.bandplay { flex: none; display: flex; gap: 0.4em; margin-left: auto; }
+.bandplay .act { padding: 0.3em 0.7em; }

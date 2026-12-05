@@ -203,6 +203,13 @@
     $("bandlive").textContent = line.text;
     $("bandlive").title = line.title || line.text;
     $("bandlive").classList.toggle("err", line.err);
+    /* Play starts Live at HOME / VERSE, Reset stops it at the start (#24); what the
+       band is on keeps coming from the engine. */
+    ["bandplay", "bandreset"].forEach(function (id) {
+      $(id).disabled = !state.live.on;
+      $(id).title = !state.live.on ? "Live is off: start the screen with --live-track" :
+        id === "bandplay" ? "Start Live at Home verse" : "Stop Live and return to the start";
+    });
     var missing = Object.keys(state.live.clips || {}).filter(function (k) { return !state.live.clips[k]; });
     $("bandsend").hidden = !state.live.on || busy || state.live.sending || missing.length === 0;
 
@@ -288,5 +295,9 @@
   $("editdone").addEventListener("click", function () { picked = null; redraw(); });
   $("bandremake").addEventListener("click", function () { ask("/set/remake", {}); });
   $("bandsend").addEventListener("click", function () { ask("/set/live", {}); });
+  $("bandplay").addEventListener("click", function () { ask("/set/play", {}); });
+  $("bandreset").addEventListener("click", function () {
+    ask("/set/reset", {}).then(function (done) { if (done && state.live.note) { say(state.live.note); } });
+  });
   load();
 })();

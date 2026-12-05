@@ -60,9 +60,25 @@ _DESCRIBED: Mapping[str, str] = {
 }
 """How the set file's description ends for each DRIVING move: ``driving with <...>.``"""
 
+# The Remote Script's command names used here, in one place (#24). Its handshake does not
+# list every command it takes, so the playhead command is tried and may be unknown.
+FIRE_CLIP = "fire_clip"
+START_PLAYBACK = "start_playback"
+STOP_PLAYBACK = "stop_playback"
+SET_PLAYHEAD = "set_arrangement_time"
+"""Takes ``{"time": <beats>}``; the MCP server's tool of the same name."""
+HOME_CLIP = "home-verse"
+"""The clip Play starts Live at (#24)."""
+STOPPED_AT_START = "Live stopped at the start"
+STOPPED_TWICE = "Live stopped (sent stop twice; check that Live is at 1.1.1)"
+
 
 class LiveError(Exception):
     """Live cannot be reached, refused a command, or the request cannot be done."""
+
+
+class UnknownCommand(LiveError):
+    """The Remote Script answered that it does not know the command."""
 
 
 def check_host(host: str) -> None:
@@ -128,7 +144,9 @@ class Live:
         if not isinstance(reply, dict):
             raise LiveError(f"{command}: Live's answer is not a JSON object")
         if reply.get("status") == "error":
-            raise LiveError(f"Live refused {command}: {reply.get('message', 'no message')}")
+            said = str(reply.get("message", "no message"))
+            kind = UnknownCommand if "unknown command" in said.lower() else LiveError
+            raise kind(f"Live refused {command}: {said}")
         if reply.get("status") != "success":
             raise LiveError(f"{command}: unexpected answer from Live: {reply!r}")
         return reply.get("result")
@@ -224,8 +242,35 @@ def fire_clip(live: Live, track: int | str, row: int) -> Track:
     target = audio_track(live, track, [row])
     if not target.slots[row]:
         raise LiveError(f"track {target.index} has no clip in row {row}")
-    live.request("fire_clip", {"track_index": target.index, "clip_index": row})
+    live.request(FIRE_CLIP, {"track_index": target.index, "clip_index": row})
     return target
+
+
+def play(live: Live, track: int | str) -> Track:
+    """Launch the home verse in ``track`` and make sure the transport runs (#24)."""
+    row = DEFAULT_ROWS[HOME_CLIP]
+    target = audio_track(live, track, [row])
+    if not target.slots[row]:
+        raise LiveError(f"{HOME_CLIP} is not in Live (track {target.index}, row {row} is empty)")
+    live.request(FIRE_CLIP, {"track_index": target.index, "clip_index": row})
+    live.request(START_PLAYBACK)
+    return target
+
+
+def reset(live: Live) -> str:
+    """Stop the transport and put the playhead at the start; Live stays stopped and the
+    clips stay in their slots (#24). The engine begins its map again at the next clock
+    Start, which Live sends when it starts from the beginning.
+
+    A Remote Script that does not know the playhead command gets a second stop instead,
+    as pressing Live's stop button twice does. Returns the line for the page."""
+    live.request(STOP_PLAYBACK)
+    try:
+        live.request(SET_PLAYHEAD, {"time": 0.0})
+    except UnknownCommand:
+        live.request(STOP_PLAYBACK)
+        return STOPPED_TWICE
+    return STOPPED_AT_START
 
 
 def clips_to_send(

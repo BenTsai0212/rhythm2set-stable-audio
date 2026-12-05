@@ -31,7 +31,9 @@ from rhythm2set.live import (
     audio_track,
     check_host,
     fire_clip,
+    play,
     put_clip,
+    reset,
     session,
     set_tempo,
 )
@@ -163,6 +165,35 @@ class LiveLink:
             self._failed(error)
             raise
         self._worked()
+
+    def play(self) -> None:
+        """Start Live at the home verse (#24); raises ``LiveError`` with what went wrong."""
+        if self.track is None:
+            raise LiveError("Live is off: start the screen with --live-track")
+        try:
+            with Live(self.host, self.port) as live:
+                play(live, self.track)
+        except LiveError as error:
+            self._failed(error)
+            raise
+        self._worked()
+        self.note("Live plays home verse")
+        self._say("play: home-verse")
+
+    def reset(self) -> str:
+        """Stop Live at the start (#24); the line that says which way was used."""
+        if self.track is None:
+            raise LiveError("Live is off: start the screen with --live-track")
+        try:
+            with Live(self.host, self.port) as live:
+                line = reset(live)
+        except LiveError as error:
+            self._failed(error)
+            raise
+        self._worked()
+        self.note(line)
+        self._say(f"reset: {line}")
+        return line
 
     # --- sending ------------------------------------------------------------------------
 

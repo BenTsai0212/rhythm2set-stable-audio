@@ -1,4 +1,4 @@
-"""A fake ableton-mcp Remote Script on a free local port (#5, #14); no test needs Live."""
+"""A fake ableton-mcp Remote Script on a free local port (#5, #14, #24); no test needs Live."""
 
 import json
 import os
@@ -17,6 +17,11 @@ class FakeLive:
         ]
         self.commands: list[tuple[str, dict[str, Any]]] = []
         self.refuse: dict[str, str] = {}
+        self.unknown: set[str] = set()
+        """Commands answered as the Remote Script answers one it does not know (#24)."""
+        self.playing = False
+        self.time = 7.5
+        """The playhead in beats; somewhere in the set until it is put at the start."""
         self.chunk = 0
         """When above 0, each reply is sent in chunks of this many bytes."""
         fake = self
@@ -47,6 +52,8 @@ class FakeLive:
         self.commands.append((command, params))
         if command in self.refuse:
             return {"status": "error", "message": self.refuse[command]}
+        if command in self.unknown:
+            return {"status": "error", "message": f"Unknown command: {command}"}
         result: Any = {}
         if command == "get_session_info":
             result = {"tempo": self.tempo, "track_count": len(self.tracks)}
@@ -64,6 +71,14 @@ class FakeLive:
             # the Remote Script's own message (#18)
             message = f"Audio file path must be absolute (got: {params['path']})"
             return {"status": "error", "message": message}
+        elif command in ("fire_clip", "start_playback"):
+            self.playing = True  # Live starts the transport for a launched clip
+        elif command == "stop_playback":
+            if not self.playing:
+                self.time = 0.0  # a second stop goes back to the start, as in Live
+            self.playing = False
+        elif command == "set_arrangement_time":
+            self.time = float(params["time"])
         elif command in ("create_audio_clip", "delete_clip"):
             slots = self.tracks[params["track_index"]]["slots"]
             slots[params["clip_index"]] = command == "create_audio_clip"
