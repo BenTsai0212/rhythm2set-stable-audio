@@ -128,6 +128,7 @@ def main(
 ) -> int:
     out = out or sys.stdout
     args = parser(environ).parse_args(argv)
+    args.sets = args.sets.resolve()
     busy = taken(ports)
     if busy:
         print(f"error: in use: {', '.join(busy)}; stop what uses them first", file=out)

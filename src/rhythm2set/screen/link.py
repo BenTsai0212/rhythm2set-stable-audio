@@ -60,7 +60,8 @@ class LiveLink:
     ) -> None:
         if track is not None:
             check_host(host)
-        self.sets = sets
+        self.sets = sets.resolve()
+        """Absolute: the copies' paths go to Live, which refuses a relative one (#18)."""
         self.track = track
         self.host = host
         self.port = port

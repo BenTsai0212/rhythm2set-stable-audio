@@ -36,7 +36,7 @@ Python 3.12，以 uv 管理環境。CI 的 `checks` job 在 Ubuntu 與 macOS（`
 | 路徑 | 內容 |
 | --- | --- |
 | `src/rhythm2set/` | 本體（import 名稱 `rhythm2set`；套件名 `rhythm2set-stable-audio`）；`generate.py` 產生 set 的命令與 `set.json`、`previous.py` 回到上一個版本、`audio.py` 把回傳的 clip 剪成小節的確切長度（只用標準函式庫的 `wave`）、`stability.py` Stability AI 的 HTTP client（只用標準函式庫）、`words.py` prompt 的用字、`live.py` 把 clip 送進 Live 與安裝 set 檔、`start.py` 一次啟動 engine 與畫面、`rhythm2set.json` play-set 的 set 檔（套件資料）；`screen/` play-set 畫面上做 set（`workshop.py` 一次一個產生工作、`link.py` 與 Live 的連結、`server.py` 頁面與路由、`band.html`／`band.css`／`band.js` 換上的區塊） |
-| `tests/` | pytest 測試（`fake_api.py` 本機的假 Stability AI server，`conftest.py` 的 `api` fixture；`test_generate.py`、`test_screen.py` 不呼叫實際的 API；`fake_live.py` 本機的假 Remote Script，`conftest.py` 的 `fake` fixture；`test_live.py`、`test_screen_live.py`、`test_screen_tempo.py` 以它測試，不需要 Live） |
+| `tests/` | pytest 測試（`fake_api.py` 本機的假 Stability AI server，`conftest.py` 的 `api` fixture；`test_generate.py`、`test_screen.py` 不呼叫實際的 API；`fake_live.py` 本機的假 Remote Script（與 Remote Script 一樣拒絕相對的檔案路徑，#18），`conftest.py` 的 `fake` fixture；`test_live.py`、`test_screen_live.py`、`test_screen_tempo.py` 以它測試，不需要 Live） |
 | `pyproject.toml`、`uv.lock`、`.python-version`、`LICENSE` | 套件設定（MIT）、ruff／mypy／pytest 設定、鎖定的相依套件（含固定 commit 的 `mpc-iml-toolkit`） |
 | `docs/workflow/` | 憲法與 workflow 手冊 |
 | `docs/rfcs/`、`docs/adr/` | 專案章程與決策紀錄 |

@@ -108,7 +108,7 @@ def test_starts_the_engine_and_the_screen_and_stops_both(
         "-m",
         "rhythm2set.screen",
         "--sets",
-        "sets",
+        str(tmp_path.resolve() / "sets"),
         "--data",
         "mpc-iml-data",
         "--engine-set",
@@ -136,6 +136,7 @@ def test_options_and_no_track(tmp_path: Path) -> None:
     engine, screen = (child.argv for child in children)
     assert engine[-1] == str(tmp_path / "t")
     assert "--live-track" not in screen and screen[-1] == "--no-browser"
+    assert Path(screen[screen.index("--sets") + 1]).is_absolute()
     assert "add --live-track or set RHYTHM2SET_LIVE_TRACK" in out.getvalue()
     assert read_set(tmp_path / "d" / "sets" / "rhythm2set.json").tempo == 88
 

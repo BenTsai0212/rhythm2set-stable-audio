@@ -181,11 +181,13 @@ def audio_track(live: Live, track: int | str, rows: Sequence[int]) -> Track:
 
 
 def put_clip(live: Live, target: Track, clip_id: str, row: int, path: Path) -> SentClip:
-    """Put the file at ``path`` into ``row`` of ``target``, replacing what is there."""
+    """Put the file at ``path`` into ``row`` of ``target``, replacing what is there.
+    Live refuses a relative path, so the path sent is always absolute (#18)."""
     where = {"track_index": target.index, "clip_index": row}
     replaced = target.slots[row]
     if replaced:
         live.request("delete_clip", where)
+    path = path.resolve()
     live.request("create_audio_clip", {**where, "path": str(path)}, CREATE_TIMEOUT)
     live.request("set_clip_name", {**where, "name": clip_id})
     return SentClip(clip_id, row, path, replaced)
