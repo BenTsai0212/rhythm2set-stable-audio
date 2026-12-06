@@ -4,7 +4,8 @@ Real generation reads `STABILITY_API_KEY` and costs credits; it is run by a pers
 their own key. Without the key the page opens and shows the clips already made.
 With ``--live-track`` the page drives Live through the ableton-mcp Remote Script (#14);
 without it nothing is sent to Live. With a track, pads 15 and 16 of the MPC press Play
-and Reset (#28; ``--play-pad``, ``--reset-pad``, 0 for none).
+and Reset (#28; ``--play-pad``, ``--reset-pad``, 0 for none). ``--reset-delay <seconds>``
+(off by default) makes Reset stop Live that long after it is asked for (#31).
 """
 
 import argparse
@@ -27,7 +28,7 @@ from rhythm2set.live import (
 from rhythm2set.screen.link import LiveLink
 from rhythm2set.screen.pads import DEFAULT_PLAY_PAD, DEFAULT_RESET_PAD, pad_option
 from rhythm2set.screen.server import SetScreen
-from rhythm2set.screen.workshop import CURRENT, Workshop
+from rhythm2set.screen.workshop import CURRENT, MOST_RESET_DELAY, Workshop, reset_delay
 
 
 def main(argv: Sequence[str] | None = None, stop: threading.Event | None = None) -> int:
@@ -90,10 +91,22 @@ def main(argv: Sequence[str] | None = None, stop: threading.Event | None = None)
         help=f"the pad that presses Reset when Live is on (default {DEFAULT_RESET_PAD}; "
         "15, 16 or 0 for none)",
     )
+    parser.add_argument(
+        "--reset-delay",
+        default="0",
+        metavar="SECONDS",
+        help=f"stop Live this long after Reset is asked for (default 0: at once; "
+        f"0 to {MOST_RESET_DELAY}, at most two decimals)",
+    )
     args = parser.parse_args(argv)
     if args.play_pad != 0 and args.play_pad == args.reset_pad:
         parser.error(f"pad {args.play_pad} cannot be both --play-pad and --reset-pad")
     args.sets = args.sets.resolve()
+    try:
+        delay = reset_delay(args.reset_delay)
+    except ValueError as problem:
+        print(f"error: --reset-delay: {problem}", file=sys.stderr)
+        return 2
     try:
         driving_move(args.driving_move)
         link = LiveLink(args.sets, args.live_track, args.live_host, args.live_port)
@@ -101,7 +114,13 @@ def main(argv: Sequence[str] | None = None, stop: threading.Event | None = None)
         print(f"error: {error}", file=sys.stderr)
         return 2
     workshop = Workshop(
-        args.sets, args.bpm, args.bars, link=link, data=args.data, move=args.driving_move
+        args.sets,
+        args.bpm,
+        args.bars,
+        link=link,
+        data=args.data,
+        move=args.driving_move,
+        reset_delay=delay,
     )
     screen = SetScreen(
         workshop,
@@ -123,6 +142,8 @@ def main(argv: Sequence[str] | None = None, stop: threading.Event | None = None)
         buttons = [f"pad {pad} is {name}" for name, pad in screen.pads.pads.items() if pad]
         if buttons:
             print(f"pads: {', '.join(buttons)}", flush=True)
+        if delay > 0:
+            print(f"reset: Live stops {delay:g} s after Reset is asked for", flush=True)
     else:
         print("live: off; add --live-track <index or name> to send clips to Live", flush=True)
     if not args.no_browser:

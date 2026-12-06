@@ -67,6 +67,10 @@ SOURCES = {clip.id: clip.source for clip in CLIPS}
 LOWEST_BPM = 20
 HIGHEST_BPM = 300
 _TEMPO = re.compile(r"\d{1,3}(\.\d{1,2})?")
+MOST_RESET_DELAY = 10
+_DELAY = re.compile(r"\d{1,2}(\.\d{1,2})?")
+ABOUT_TO_STOP = "Live is about to stop"
+"""What a Reset or a Play asked for while a delayed Reset waits is answered (#31)."""
 
 
 class Refused(Exception):
@@ -101,6 +105,22 @@ def page_tempo(value: Any) -> float:
     return bpm
 
 
+def reset_delay(value: str) -> float:
+    """``--reset-delay`` (#31): 0 to 10 seconds with at most two decimals."""
+    text = value.strip()
+    if not _DELAY.fullmatch(text) or float(text) > MOST_RESET_DELAY:
+        raise ValueError(
+            f"{value!r}: seconds from 0 to {MOST_RESET_DELAY} with at most two decimals"
+        )
+    return float(text)
+
+
+def _start_timer(seconds: float, then: Callable[[], None]) -> None:
+    timer = threading.Timer(seconds, then)
+    timer.daemon = True
+    timer.start()
+
+
 @dataclass
 class Job:
     kind: str
@@ -131,6 +151,8 @@ class Workshop:
         link: LiveLink | None = None,
         data: Path | None = None,
         move: str = DEFAULT_DRIVING_MOVE,
+        reset_delay: float = 0,
+        start_timer: Callable[[float, Callable[[], None]], None] = _start_timer,
     ) -> None:
         self.sets = sets
         self.bpm = bpm
@@ -150,6 +172,11 @@ class Workshop:
         self._job: Job | None = None
         self._thread: threading.Thread | None = None
         self._error: str | None = None
+        self.reset_delay = reset_delay
+        """Seconds a Reset asked for waits before Live is stopped; 0 for at once (#31)."""
+        self._start_timer = start_timer
+        self._stopping = False
+        """A delayed Reset is waiting (#31)."""
 
     @property
     def folder(self) -> Path:
@@ -426,6 +453,8 @@ class Workshop:
         if not self.link.on:
             raise Refused("Live is off: start the screen with --live-track")
         with self._lock:
+            if self._stopping:
+                raise Refused(ABOUT_TO_STOP, 409)
             self._record()
         if self.audio(HOME_CLIP) is None:
             raise Refused(f"{HOME_CLIP} is not made yet")
@@ -434,14 +463,49 @@ class Workshop:
         except LiveError as problem:
             raise Refused(str(problem), 409) from None
 
-    def reset(self) -> str:
-        """Stop Live and put it back at the start (#24); the line for the page."""
+    def reset(self, *, announce: bool = True) -> str:
+        """Stop Live and put it back at the start (#24); the line for the page.
+
+        With a ``reset_delay`` (#31) Live is stopped that many seconds later, on another
+        thread, and the line says when; a Reset or Play asked for meanwhile is refused.
+        ``announce`` notes and prints that line (a pad press does both itself)."""
         if not self.link.on:
             raise Refused("Live is off: start the screen with --live-track")
+        if self.reset_delay > 0:
+            return self._reset_later(announce)
         try:
             return self.link.reset()
         except LiveError as problem:
             raise Refused(str(problem), 409) from None
+
+    def _reset_later(self, announce: bool) -> str:
+        with self._lock:
+            if self._stopping:
+                raise Refused(ABOUT_TO_STOP, 409)
+            self._stopping = True
+        line = f"Live stops in {self.reset_delay:g} s"
+        try:
+            self._start_timer(self.reset_delay, self._reset_now)
+        except BaseException:
+            with self._lock:
+                self._stopping = False
+            raise
+        if announce:
+            self.link.note(line)
+            self.link.say(f"reset: {line}")
+        return line
+
+    def _reset_now(self) -> None:
+        """The delayed Reset (#31): what Reset does at once without a delay."""
+        try:
+            self.link.reset()
+        except LiveError:
+            pass  # the link printed it, and the page shows it as Live's error
+        except Exception as problem:  # the timer's thread must say what went wrong
+            self.link.say(f"error: {type(problem).__name__}: {problem}")
+        finally:
+            with self._lock:
+                self._stopping = False
 
     def open_set(self, set_id: Any) -> str:
         """Make a set of the library the open set again (#27); no API call. The set that
