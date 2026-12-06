@@ -7,7 +7,8 @@ Built at the Music Hackspace London hackathon for the Stable Audio 3 challenge.
 ## Demo
 
 <!-- DEMO VIDEO: paste the video link or the uploaded file's URL on the next line -->
-Demo video: coming soon.
+https://github.com/user-attachments/assets/5c407676-c0f1-4f2f-bcf8-22987d32a262
+
 
 ## What it does
 
