@@ -87,6 +87,10 @@ class LiveLink:
     def _say(self, line: str) -> None:
         print(f"live: {line}", file=self._out or sys.stdout, flush=True)
 
+    def say(self, line: str) -> None:
+        """Print ``live: <line>`` in the terminal."""
+        self._say(line)
+
     def _worked(self) -> None:
         with self._lock:
             self._reachable, self._error = True, None

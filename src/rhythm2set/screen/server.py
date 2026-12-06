@@ -194,7 +194,7 @@ class SetScreen(Screen):
                 self.workshop.play()
                 text = "Live plays home verse"
             else:
-                text = self.workshop.reset()
+                text = self.workshop.reset(announce=False)
         except Refused as refused:
             text, error = str(refused), True
         except Exception as problem:  # a press must never stop the thread

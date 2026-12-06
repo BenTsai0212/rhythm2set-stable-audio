@@ -9,12 +9,13 @@
 4. starts the engine with the ``play-set`` preset, the clock and a takes folder;
 5. starts ``rhythm2set.screen`` with the sets folder and the Live track, which asks the
    engine for the set ``rhythm2set`` once the engine answers; ``--play-pad`` and
-   ``--reset-pad`` (the MPC pads that press Play and Reset, 15 and 16) are passed on (#28).
+   ``--reset-pad`` (the MPC pads that press Play and Reset, 15 and 16) are passed on (#28),
+   and ``--reset-delay`` when it is not 0 (off by default, #31).
 
 Ctrl-C stops both; when one stops by itself, the other is stopped too. Nothing here
 names a personal path: the Live set and the track come from options or from the
 environment variables ``RHYTHM2SET_LIVE_SET`` and ``RHYTHM2SET_LIVE_TRACK`` (and the move
-from ``RHYTHM2SET_DRIVING_MOVE``). It is run
+from ``RHYTHM2SET_DRIVING_MOVE``, the Reset delay from ``RHYTHM2SET_RESET_DELAY``). It is run
 by a person with the MPC and Live; agents and CI only test its checks.
 """
 
@@ -37,6 +38,7 @@ from rhythm2set.live import (
     install_set_file,
 )
 from rhythm2set.screen.pads import DEFAULT_PLAY_PAD, DEFAULT_RESET_PAD, pad_option
+from rhythm2set.screen.workshop import MOST_RESET_DELAY, reset_delay
 
 SET_NAME = "rhythm2set"
 PORTS: tuple[tuple[int, int, str], ...] = (
@@ -47,6 +49,7 @@ PORTS: tuple[tuple[int, int, str], ...] = (
 TRACK_VARIABLE = "RHYTHM2SET_LIVE_TRACK"
 LIVE_SET_VARIABLE = "RHYTHM2SET_LIVE_SET"
 MOVE_VARIABLE = "RHYTHM2SET_DRIVING_MOVE"
+RESET_DELAY_VARIABLE = "RHYTHM2SET_RESET_DELAY"
 
 
 class Child(Protocol):
@@ -93,6 +96,8 @@ def commands(args: argparse.Namespace) -> tuple[list[str], list[str]]:
     screen += ["--data", str(args.data), "--engine-set", SET_NAME]
     screen += ["--driving-move", args.driving_move]
     screen += ["--play-pad", str(args.play_pad), "--reset-pad", str(args.reset_pad)]
+    if reset_delay(args.reset_delay) > 0:
+        screen += ["--reset-delay", args.reset_delay.strip()]
     if args.live_track:
         screen += ["--live-track", args.live_track]
     if args.no_browser:
@@ -151,6 +156,13 @@ def parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
         metavar="PAD",
         help=f"the pad that presses Reset (default {DEFAULT_RESET_PAD}; 15, 16 or 0 for none)",
     )
+    p.add_argument(
+        "--reset-delay",
+        default=environ.get(RESET_DELAY_VARIABLE) or "0",
+        metavar="SECONDS",
+        help=f"stop Live this long after Reset is asked for (default 0: at once, or "
+        f"{RESET_DELAY_VARIABLE}; 0 to {MOST_RESET_DELAY}, at most two decimals)",
+    )
     p.add_argument("--no-browser", action="store_true", help="do not open the page")
     return p
 
@@ -186,6 +198,11 @@ def main(
         driving_move(args.driving_move)
     except LiveError as problem:
         print(f"error: --driving-move: {problem}", file=out)
+        return 2
+    try:
+        reset_delay(args.reset_delay)
+    except ValueError as problem:
+        print(f"error: --reset-delay: {problem}", file=out)
         return 2
     busy = taken(ports)
     if busy:
