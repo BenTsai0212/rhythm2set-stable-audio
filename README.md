@@ -9,6 +9,12 @@ Built at the Music Hackspace London hackathon for the Stable Audio 3 challenge.
 <!-- DEMO VIDEO: paste the video link or the uploaded file's URL on the next line -->
 https://github.com/user-attachments/assets/5c407676-c0f1-4f2f-bcf8-22987d32a262
 
+## Hackathon live demo
+
+Played live at the Music Hackspace London hackathon on 6 December 2026, with captions that explain what the band hears.
+
+https://github.com/user-attachments/assets/a21fff77-b118-4b56-8a93-ff03403264b3
+
 
 ## What it does
 
